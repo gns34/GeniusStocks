@@ -1,0 +1,191 @@
+================================================================================
+KEYSTOCKS (KeyStocks.msi) — REVERSE ENGINEERING REPORT
+Generated via REA (reverse-engineer-anything) & Static Artifact Inspection
+================================================================================
+
+1. INSTALLER & PACKAGE OVERVIEW
+--------------------------------------------------------------------------------
+Source File       : C:\Users\sahug\Pictures\rea-tool\KeyStocks.msi
+File Size         : 268,292,096 bytes (~256 MiB)
+Container Format  : Microsoft Windows Installer (OLE Compound File, 0xD0CF11E0)
+Installer Type    : Visual Studio .NET Installer (Binary.VSDNETCFG)
+Embedded CAB      : _80B306E1AB3D7DA1F3400C758763CA8E (264,294,780 bytes, LZX:21)
+Uncompressed Size : 1,052,329,113 bytes (~1.05 GB) across 6,230 files
+
+File Type Breakdown inside CAB:
+  - .txt   : 6,088 files (997.14 MB) — Historical OHLCV+OI time-series files
+  - .csv   :    93 files (  0.37 MB) — Symbol masters & sector/index watchlists
+  - .exe   :     6 files (  5.65 MB) — Main app & companion modules
+  - .dll   :     6 files (  0.21 MB) — Data model, UI controls, compression
+  - .ico   :     3 files (  0.13 MB) — Application icons
+  - .docx  :     1 file  (  0.08 MB) — Activation.docx (80,786 bytes)
+  - (none) :    33 files (  0.01 MB)
+
+2. PUBLISHER & CODE SIGNING (AUTHENTICODE)
+--------------------------------------------------------------------------------
+Signer Subject    : KEY STOCKS (OPC) PRIVATE LIMITED
+Location          : Jaipur, Rajasthan, India (countryName=IN, 2.5.4.8=Rajasthan)
+Certificate Issuer: DigiCert Trusted G4 Code Signing RSA4096 SHA384 2021 CA1
+Validity Window   : 2026-09-07 to 2027-09-07 (serial 01be377ddf3f55665bbe4e6006520f95)
+Timestamping      : DigiCert SHA256 RSA4096 Timestamp Responder 2026 1
+
+3. ARCHITECTURE & BINARIES
+--------------------------------------------------------------------------------
+KeyStocks is a multi-process C# / .NET Framework (v4.5 / v4.5.2 / v4.8) WPF
+desktop application targeting AnyCPU (PE32, IL-only).
+
+3.1 KeyStocks.exe (Main Application)
+  - Size / Version  : 4,199,328 bytes | Assembly KeyStocks v1.3.4.2
+  - SHA-256         : c95fc66e3291c9d90e402b301ce940da3d491bc65e67d77be8c759aaef880e51
+  - MVID            : 4f01f0cd-ad91-444c-686b-6fabdec06e51
+  - Target Framework: .NETFramework,Version=v4.5.2 (AnyCPU, IL-only)
+  - Entry Token     : 0x06000c96
+  - Metadata Counts : 523 TypeDefs, 4,822 MethodDefs, 6,463 Fields, 16 AssemblyRefs
+  - AssemblyRefs    : mscorlib, PresentationFramework, PresentationCore, System,
+                      WindowsBase, System.Xaml, UIAutomationProvider,
+                      UIAutomationTypes, System.Data, System.Management,
+                      System.Core, System.Xml, System.IO.Compression.FileSystem,
+                      CustomToolTip, CustomColorPicker, KeyData
+  - P/Invoke (ImplMap):
+      * user32.dll : SendMessage, GetCursorPos, ScreenToClient
+      * user32     : MoveWindow
+  - ManifestResources:
+      * KeyStocks.g.resources (1,083,803 bytes, public) — 224 WPF UI/asset files
+      * KeyStocks.Properties.Resources.resources (180 bytes, public)
+      * Obfuscated private resource (66,867 bytes, private)
+  - PE Hardening:
+      * dynamic_base (ASLR): enabled | nx_compat (DEP): enabled
+      * no_seh: enabled | authenticode_present: enabled
+      * force_integrity: disabled | guard_cf: disabled | debug_record: disabled
+      * strong_name_signed: false
+
+3.2 Companion Executables
+  - CustomQuery.exe (876,608 bytes, .NET 4.5, 268 TypeDefs, 1,480 MethodDefs)
+      SHA-256: c9a1515581b89ccd78447fe9d14061a58133a42c9b7d708969951eecf1d7491e
+      Purpose: Custom stock screener / query builder & runner.
+  - KSIntraday.exe (293,736 bytes, .NET 4.5.2, 58 TypeDefs, 444 MethodDefs)
+      SHA-256: a032e8e4468e29edb99645d6ee762c5602d3177d880121ff091db90e2b6723d5
+      Purpose: Intraday charting and analysis module.
+  - UDF.exe (292,704 bytes, .NET 4.8, 36 TypeDefs, 213 MethodDefs)
+      SHA-256: e91c9355e44c8598ad4bc11c02789a8bd9bfab6a01cc6202b3e9058ffed1bf84
+      Purpose: User-Defined Functions / lower-timeframe data engine; uses WMI
+      (GetInstances), ComputeHash, and line-by-line file reading.
+  - CustomCandle.exe (246,848 bytes, .NET 4.5, 61 TypeDefs, 529 MethodDefs)
+      SHA-256: c536356a3718d67c10657b889afa4da5a235911f7b790358ac8f2788a855ca90
+      Purpose: Custom candlestick pattern builder & scanner.
+  - KeyStocksTaskBar.exe (15,360 bytes, .NET 4.5.2, unobfuscated, 7 TypeDefs)
+      SHA-256: 1ca833b6cc608969b15ebd29af52be4c153f6733dde1036d321feb0c384a2d11
+      Types: App, Tasknotify, NotifyObject, ExampleTaskbarNotifier, Resources, Settings
+      Purpose: System tray / taskbar alert notifier.
+
+3.3 Libraries (.dll)
+  - KeyData.dll (4,608 bytes, .NET 4.5.2, unobfuscated)
+      SHA-256: d093917a23f6821d145af9207ffa8eebe9ed3d5dee726d79dda16cf880295819
+      Defines KeyData.DataS:
+        * SymbolName : string
+        * DT         : List<DateTime>
+        * D          : List<string>  (Date)
+        * T          : List<string>  (Time)
+        * O,H,L,C    : List<double>  (Open, High, Low, Close)
+        * V,OI       : List<double>  (Volume, Open Interest)
+  - CustomColorPicker.dll (74,752 bytes) — DropDownCustomColorPicker control
+  - WPFTaskbarNotifier.dll (29,544 bytes) — WPF toast/tray popup library
+  - CustomToolTip.dll (11,264 bytes) — Custom tooltip UserControl
+  - System.IO.Compression.dll (67,656 bytes)
+  - System.IO.Compression.FileSystem.dll (27,552 bytes)
+
+4. OBFUSCATION
+--------------------------------------------------------------------------------
+- KeyStocks.exe, CustomQuery.exe, KSIntraday.exe, UDF.exe, and CustomCandle.exe
+  apply .NET symbol obfuscation (Unicode whitespace/control-character names and
+  identifiers like -.l11IlIill1l1 / -.ii1i1i1IIlll).
+- KeyData.dll and KeyStocksTaskBar.exe are unobfuscated.
+
+5. DATA FORMAT & BUNDLED MARKET DATASET
+--------------------------------------------------------------------------------
+- Market Scope: Indian equities, futures, and commodities (NSE, NCDEX, SME, IPO).
+- OHLCV .txt files (6,088 files): Plain-text CSV rows matching KeyData.DataS:
+    Date,Open,High,Low,Close,Volume,OpenInterest
+    Example: 2021-12-31,220.2,259.6,215.1,238.2,49060201,14559882
+- Master Symbol Index (Masters.csv):
+    Symbol,CompanyName,Series,Category,Exchange
+    Example: 20MICRONS,20 Microns Limited,EQ,Stocks,NSE
+- Watchlist CSVs:
+    AllCash.csv, FUTURES.csv, NCDEX.csv, CN200.csv, LargeMidCap250.csv,
+    SmallCap250.csv, SME.csv, Top100-Intraday.csv, Top300-Intraday.csv,
+    IPO2324.csv, IPO26.csv, plus sector lists (FMCG.csv, METAL.csv, FINANCE.csv,
+    HealthCare.csv, Chemicals.csv, Capital Goods.csv, Defence.csv, Housing.csv,
+    Insurance.csv, Logistics.csv, MNC.csv, Oil and Gas.csv, PSE.csv, etc.).
+
+6. EXACT WPF UI/UX & FEATURES (FROM window1.baml & KeyStocks.g.resources)
+--------------------------------------------------------------------------------
+6.1 Main Window Layout (window1.baml, Title="KeyStocks-Lite")
+  - Top Menu Bar (dmenu):
+      * Data Type       : Lower TimeFrame, End of Day
+      * Update Data     : Intraday Alerts, EOD Data Update, Start UDF,
+                          Delete Last Line, Adjust Split / Bonus,
+                          Make Intraday Scan Faster, Force Data Update,
+                          Repair Data, Create High Volume Watchlist,
+                          Symbol Name Change, Refresh WatchLists
+      * Scan Chart Pattern:
+                          Double Top, Triple Top, Double Bottom, Triple Bottom,
+                          Support and Resistance, Rectangle, Scan Triangles,
+                          Scan Wedges, Scan Trend Lines, ABC Pattern,
+                          Wolfe Wave, Head and Shoulder, AB=CD, Harmonic Patterns,
+                          Scan 4th Wave, Custom 4th Wave, Flag / Pennant,
+                          ScanACin2, ScanACany, Scan Darvas Box,
+                          Scan Rounding Bottom (beta), Scan Cup (beta)
+      * Analysis Search : Breakout Analysis, Range Based Analysis, Scan Pullback,
+                          Scan KeyZones, Open Interest Analysis, Scan Indicators,
+                          Scan CandleSticks, Search Divergence,
+                          Life Time / 52 Week High Low, Search Signals,
+                          Closing Analysis, Volume Analysis, MA Oscillator Scan,
+                          Scan Fib Retracement, Scan HH-HL / LL-LH,
+                          Scan Pivots Points, Scan Gaps, Scan VWAP, Scan Fib S/R,
+                          Scan Hekin Ashi, Price / Volume Gainers,
+                          Scan Gann Swing Trend, Scan Gann Pivot,
+                          Scan Demand / Supply Zone, Scan Relative Strength,
+                          Scan Relative Performance
+      * MA Analysis     : MA Slope, Moving Average Crossover, MA Band Query,
+                          Price and MA Crossover, MA Convergance, MA SAR Query,
+                          MA Price Difference, MA-BB-Price Convergence
+      * Custom Query    : Run Custom Query, Build Custom Query,
+                          Scan/Build Custom CandleStick Pattern
+      * Student version Scans
+      * Settings        : Set Max Number of Candles, Save Chart as Image,
+                          Software View (Retro / New), Scan Results Window,
+                          Cross Hair (ON / OFF), Auto EOD data in Mkt Hours,
+                          Get Machine Key, Activate Paid Version
+  - Top Toolbar (toptray / topbar2):
+      * Symbol SearchBox2, CandleSticks / Bar / Line / Hekin Chart buttons,
+        Change Skin, Show/Hide Tool Tip, Indicators, New Watchlist,
+        Edit Watchlist, Market Watch, Bar Replay controls
+  - Left Vertical Rail  : Timeframes (1, 2, 3, 5, 10, 15, 30, 45, 1H, 75, 90,
+                          125, 2H, 3H, 4H, Daily, Weekly, Monthly)
+  - Left Watchlist Panel: Search/filter, New/Maintain Watchlists, symbol list,
+                          Market Watch
+  - Center TabControl   : Main (Price + up to 3 indicator/volume panes +
+                          Zoom/Scroll/Reset buttons) | Multiple Charts (2x2 grid)
+  - Right Vertical Rail : Select, Rectangle, Text, Triangle, H-Line, V-Line,
+                          Trend Line, Extended Line, Free Line (Pitchfork),
+                          Arrow, Fibonacci (Retracement, Projection, Extension,
+                          TimeZone, Fan), Zoom In, Zoom Out
+  - Bottom Bar (bottray): 22 Sheet Tabs (Tab1, Tab2, LT H/L, DB, DT, TB, TT,
+                          Tab8..Tab15, Harmonic, CD, CHP3, CHP6, CHP9, CHP12,
+                          4th Wave), Scroll Left/Right, Risk Calculator
+
+6.2 Themes & Settings Panels (BAML Screens)
+  - Dark Palette  : #131722 (bg), #1E2130 (surface), #2A2E39 (border), #D1D4DC (text)
+  - Light Palette : #FFF8F9FA / #FFF0F3FA / #FFFDFDFD, #FFE0E3EB (border), #FF333333
+  - Accent Colors : #FF007ACC (primary), #FF005A9E (hover), #FF107C10 (up), #FFE81123 (down)
+  - Change Skin (changeskin.baml):
+      Chart Background, Indicator Background, ToolBar Color, Buttons Background,
+      Buttons Foreground, Tick Color, Up Candle, Down Candle,
+      "Set Current Sheet's Theme for All Sheets / Tabs"
+  - Max Candles (barsnumwin.baml): "Set Max Number of Candles in Chart"
+  - Indicator Pages (indicators/*.baml):
+      adxpage, bbpage, keypage, mapage, pivotpage, rsipage, scopage, zigpage
+  - Drawing Tool Properties (dtools/*.baml):
+      Color, Line Thickness, Dashed Line, Opacity, Left/Right Extended,
+      Fibonacci checkboxes (23.6%, 38.2%, 61.8%, 78.6%)
+================================================================================
