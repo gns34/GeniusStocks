@@ -3,18 +3,59 @@ import {
   CachedMarketNews,
   CachedMarketPrices,
   ChartSettings,
+  ImportBarsResponse,
   IndianMarketApiStatus,
   NewsBatchStatus,
   Nifty500Response,
   PriceBatchStatus,
   QuoteRefreshResponse,
+  StockCatalogItem,
+  StockCatalogResponse,
   StockDetailsData,
   TimeframeChartResponse,
   UpdateAllMode,
 } from '../../types';
+import type { CandleBar } from '../../types';
 
 @Injectable({ providedIn: 'root' })
 export class MarketApiService {
+  async loadStocks(): Promise<StockCatalogResponse> {
+    const res = await fetch('/api/market/stocks');
+    if (!res.ok) {
+      throw new Error(`Failed to load stocks from DB (HTTP ${res.status})`);
+    }
+    return res.json();
+  }
+
+  async syncStocks(
+    stocks: StockCatalogItem[]
+  ): Promise<{ ok: boolean; updatedAt: string; upserted: number }> {
+    const res = await fetch('/api/market/stocks', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ stocks }),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to sync stocks to DB (HTTP ${res.status})`);
+    }
+    return res.json();
+  }
+
+  async importStockBars(
+    symbol: string,
+    bars: CandleBar[]
+  ): Promise<ImportBarsResponse> {
+    const res = await fetch('/api/market/import-bars', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ symbol, bars }),
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to save imported bars (HTTP ${res.status})`);
+    }
+    return res.json();
+  }
+
   async loadCachedMarketPrices(): Promise<CachedMarketPrices> {
     const res = await fetch('/api/market/cached-prices');
     if (!res.ok) {

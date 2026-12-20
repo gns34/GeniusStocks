@@ -14,7 +14,9 @@
     "preview": "tsx server/index.ts --serve-dist",
     "cf:dev": "npm run build && wrangler dev",
     "cf:deploy": "npm run build && wrangler deploy",
-    "cf:seed": "node scripts/seed-cloudflare.mjs"
+    "cf:seed": "tsx scripts/seed-cloudflare.mjs",
+    "cf:db:migrate:local": "wrangler d1 migrations apply geniusstocks-db --local",
+    "cf:db:migrate:remote": "wrangler d1 migrations apply geniusstocks-db --remote"
   },
   "dependencies": {
     "@angular/common": "^22.3.3",

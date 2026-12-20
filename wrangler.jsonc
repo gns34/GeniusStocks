@@ -19,6 +19,14 @@
       }
     ]
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "geniusstocks-db",
+      "database_id": "5160fa59-c23a-4598-bc46-919ffb8e2500",
+      "migrations_dir": "migrations"
+    }
+  ],
   "migrations": [
     {
       "tag": "v1",

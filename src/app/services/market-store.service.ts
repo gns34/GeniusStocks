@@ -107,6 +107,7 @@ export class MarketStoreService {
   readonly quadSymbols = signal<string[]>(['RELIANCE', 'TCS', 'HDFCBANK', 'NIFTY50']);
   readonly watchlist = signal<string>(WATCHLIST_GROUPS[0]);
 
+  readonly dbStocks = signal<SymbolMeta[] | null>(null);
   readonly customBars = signal<Record<string, CandleBar[]>>({});
   readonly marketBars = signal<Record<string, CandleBar[]>>({});
   readonly marketQuotes = signal<Record<string, CachedQuote>>({});
@@ -144,16 +145,20 @@ export class MarketStoreService {
   }));
 
   readonly allSymbols = computed<SymbolMeta[]>(() => {
+    const baseList = this.dbStocks() && this.dbStocks()!.length > 0 ? this.dbStocks()! : SYMBOLS;
+    const existingSet = new Set(baseList.map((s) => s.symbol));
     const custom = this.customBars();
     const wl = this.watchlist();
-    const customList: SymbolMeta[] = Object.keys(custom).map((sym) => ({
-      symbol: sym,
-      name: 'Imported EOD Symbol',
-      sector: 'Custom',
-      watchlists: [wl],
-      basePrice: custom[sym][custom[sym].length - 1]?.close ?? 100,
-    }));
-    return [...customList, ...SYMBOLS];
+    const customList: SymbolMeta[] = Object.keys(custom)
+      .filter((sym) => !existingSet.has(sym))
+      .map((sym) => ({
+        symbol: sym,
+        name: 'Imported EOD Symbol',
+        sector: 'Custom',
+        watchlists: [wl],
+        basePrice: custom[sym][custom[sym].length - 1]?.close ?? 100,
+      }));
+    return [...customList, ...baseList];
   });
 
   readonly activeSymbolMeta = computed<SymbolMeta | undefined>(() => {
@@ -253,6 +258,21 @@ export class MarketStoreService {
     });
 
     this.api
+      .loadStocks()
+      .then((res) => {
+        if (!active) return;
+        if (res.stocks.length > 0) {
+          this.dbStocks.set(res.stocks);
+        } else {
+          this.dbStocks.set(SYMBOLS);
+          void this.api.syncStocks(SYMBOLS).catch(() => {});
+        }
+      })
+      .catch(() => {
+        // Fall back to bundled SYMBOLS if DB is unavailable
+      });
+
+    this.api
       .loadCachedMarketPrices()
       .then((cache) => {
         if (!active) return;
@@ -344,9 +364,11 @@ export class MarketStoreService {
           })
           .catch(() => {});
       };
+      const firstTimer = window.setTimeout(poll, 1500);
       const timer = window.setInterval(poll, 3000);
       onCleanup(() => {
         active = false;
+        window.clearTimeout(firstTimer);
         window.clearInterval(timer);
       });
     });
@@ -588,7 +610,45 @@ export class MarketStoreService {
   }
 
   importCustomBars(symbol: string, bars: CandleBar[]): void {
-    this.customBars.update((prev) => ({ ...prev, [symbol]: bars }));
-    this.openSymbolInActiveSheet(symbol);
+    const cleanSym = symbol.trim().toUpperCase();
+    this.customBars.update((prev) => ({ ...prev, [cleanSym]: bars }));
+    this.marketBars.update((prev) => ({ ...prev, [cleanSym]: bars }));
+    const last = bars[bars.length - 1];
+    const prevBar = bars[bars.length - 2] ?? last;
+    if (last) {
+      const prevClose = prevBar.close || last.close;
+      const changePct = prevClose ? ((last.close - prevClose) / prevClose) * 100 : 0;
+      this.marketQuotes.update((prev) => ({
+        ...prev,
+        [cleanSym]: {
+          price: Number(last.close.toFixed(2)),
+          prevClose: Number(prevClose.toFixed(2)),
+          changePct: Number(changePct.toFixed(2)),
+        },
+      }));
+    }
+    this.openSymbolInActiveSheet(cleanSym);
+
+    void this.api
+      .importStockBars(cleanSym, bars)
+      .then((res) => {
+        this.dbStocks.update((prev) => {
+          const current = prev ?? SYMBOLS;
+          if (current.some((s) => s.symbol === cleanSym)) return prev;
+          return [
+            {
+              symbol: cleanSym,
+              name: 'Imported EOD Symbol',
+              sector: 'Custom',
+              watchlists: [this.watchlist()],
+              basePrice: res.quote.price,
+            },
+            ...current,
+          ];
+        });
+      })
+      .catch(() => {
+        // Keep local in-memory import if backend persistence fails
+      });
   }
 }

@@ -61,10 +61,12 @@ export type {
 const CACHE_DIR = path.resolve(process.cwd(), 'data');
 const CACHE_FILE = path.join(CACHE_DIR, 'prices-cache.json');
 const NEWS_CACHE_FILE = path.join(CACHE_DIR, 'news-cache.json');
+const STOCKS_CACHE_FILE = path.join(CACHE_DIR, 'stocks-cache.json');
 
 let nifty500Cache: { fetchedAt: number; payload: any } | null = null;
 let priceCacheMemory: PriceCacheFile | null = null;
 let newsCacheMemory: NewsCacheFile | null = null;
+let stocksCacheMemory: { updatedAt: string | null; stocks: any[] } | null = null;
 
 const detailsCache = new Map<string, { fetchedAt: number; payload: unknown }>();
 const chartCache = new Map<string, { fetchedAt: number; ttlMs: number; payload: unknown }>();
@@ -933,6 +935,68 @@ export async function handleMarketRequest(
 
   try {
     const pathname = new URL(rawUrl, 'http://localhost').pathname;
+    if (pathname === '/api/market/stocks' && req.method === 'GET') {
+      if (!stocksCacheMemory) {
+        try {
+          const raw = await fs.readFile(STOCKS_CACHE_FILE, 'utf8');
+          const parsed = JSON.parse(raw);
+          stocksCacheMemory = {
+            updatedAt: parsed.updatedAt ?? null,
+            stocks: Array.isArray(parsed.stocks) ? parsed.stocks : [],
+          };
+        } catch {
+          stocksCacheMemory = { updatedAt: null, stocks: [] };
+        }
+      }
+      sendJson(res, 200, {
+        updatedAt: stocksCacheMemory.updatedAt,
+        count: stocksCacheMemory.stocks.length,
+        stocks: stocksCacheMemory.stocks,
+      });
+      return true;
+    }
+    if (pathname === '/api/market/stocks' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const list = Array.isArray(body?.stocks) ? body.stocks : [];
+      const nowIso = new Date().toISOString();
+      const map = new Map<string, any>();
+      if (stocksCacheMemory?.stocks) {
+        for (const s of stocksCacheMemory.stocks) map.set(s.symbol, s);
+      }
+      for (const s of list) {
+        if (s?.symbol) {
+          const sym = String(s.symbol).trim().toUpperCase();
+          map.set(sym, { ...s, symbol: sym });
+        }
+      }
+      stocksCacheMemory = { updatedAt: nowIso, stocks: Array.from(map.values()) };
+      await writeAtomicJson(STOCKS_CACHE_FILE, stocksCacheMemory);
+      sendJson(res, 200, { ok: true, updatedAt: nowIso, upserted: list.length });
+      return true;
+    }
+    if (pathname === '/api/market/import-bars' && req.method === 'POST') {
+      const body = await readJsonBody(req);
+      const symbol = typeof body?.symbol === 'string' ? body.symbol.trim().toUpperCase() : '';
+      const bars: CandleBar[] = Array.isArray(body?.bars) ? body.bars : [];
+      if (!symbol || bars.length === 0) {
+        sendJson(res, 400, { error: 'symbol and bars are required' });
+        return true;
+      }
+      const nowIso = new Date().toISOString();
+      const last = bars[bars.length - 1];
+      const prev = bars[bars.length - 2] ?? last;
+      const prevClose = prev.close || last.close;
+      const changePct = prevClose ? ((last.close - prevClose) / prevClose) * 100 : 0;
+      const quote: CachedQuote = {
+        price: Number(last.close.toFixed(2)),
+        prevClose: Number(prevClose.toFixed(2)),
+        changePct: Number(changePct.toFixed(2)),
+      };
+      await mergePriceCacheEntries({ [symbol]: bars }, { [symbol]: quote }, nowIso);
+      invalidateChartCacheForSymbols([symbol]);
+      sendJson(res, 200, { ok: true, symbol, barCount: bars.length, quote, updatedAt: nowIso });
+      return true;
+    }
     if (pathname === '/api/market/cached-prices' && req.method === 'GET') {
       const cache = await readPriceCache();
       sendJson(res, 200, cache);

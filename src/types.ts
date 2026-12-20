@@ -319,3 +319,21 @@ export interface QuoteRefreshResponse {
   source: 'nse+yahoo' | 'yahoo' | 'nse';
   quotesBySymbol: Record<string, CachedQuote>;
 }
+
+export interface StockCatalogItem extends SymbolMeta {
+  isCustom?: boolean;
+}
+
+export interface StockCatalogResponse {
+  updatedAt: string | null;
+  count: number;
+  stocks: StockCatalogItem[];
+}
+
+export interface ImportBarsResponse {
+  ok: boolean;
+  symbol: string;
+  barCount: number;
+  quote: CachedQuote;
+  updatedAt: string;
+}

@@ -22,6 +22,14 @@ import {
   fetchYahooSparkQuotes,
   num,
 } from '../../server/core/marketFetchers';
+import {
+  filterMissingSymbols,
+  getMeta,
+  jsonResponse,
+  mergeNewsEntries,
+  mergePriceEntries,
+  setMeta,
+} from '../db/market-db';
 
 interface StoredJobState {
   status: BatchJobStatus;
@@ -34,75 +42,13 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    },
-  });
-}
-
 export class MarketCoordinatorDO extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    void ctx.blockConcurrencyWhile(async () => {
-      this.initSchema();
-    });
   }
 
-  private initSchema(): void {
-    this.ctx.storage.sql.exec(`
-      CREATE TABLE IF NOT EXISTS price_bars (
-        symbol TEXT PRIMARY KEY,
-        bars_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS price_quotes (
-        symbol TEXT PRIMARY KEY,
-        quote_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS news_items (
-        symbol TEXT PRIMARY KEY,
-        news_json TEXT NOT NULL,
-        updated_at TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS meta_kv (
-        key TEXT PRIMARY KEY,
-        value_json TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS ephemeral_cache (
-        key TEXT PRIMARY KEY,
-        value_json TEXT NOT NULL,
-        expires_at INTEGER NOT NULL
-      );
-    `);
-  }
-
-  private getMeta<T>(key: string): T | null {
-    const rows = this.ctx.storage.sql
-      .exec<{ value_json: string }>('SELECT value_json FROM meta_kv WHERE key = ?', key)
-      .toArray();
-    if (rows.length === 0) return null;
-    try {
-      return JSON.parse(rows[0].value_json) as T;
-    } catch {
-      return null;
-    }
-  }
-
-  private setMeta(key: string, value: unknown): void {
-    this.ctx.storage.sql.exec(
-      'INSERT OR REPLACE INTO meta_kv (key, value_json) VALUES (?, ?)',
-      key,
-      JSON.stringify(value)
-    );
-  }
-
-  private getJobState(key: 'price_job' | 'news_job'): StoredJobState {
-    const existing = this.getMeta<StoredJobState>(key);
+  private async getJobState(key: 'price_job' | 'news_job'): Promise<StoredJobState> {
+    const existing = await getMeta<StoredJobState>(this.env.DB, key);
     if (existing) return existing;
     return {
       status: { ...INITIAL_BATCH_STATUS },
@@ -112,76 +58,11 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
     };
   }
 
-  private mergePriceEntriesSync(
-    barsEntries: Record<string, CandleBar[]>,
-    quoteEntries: Record<string, CachedQuote>,
-    updatedAt: string
-  ): void {
-    const barKeys = Object.keys(barsEntries);
-    const quoteKeys = Object.keys(quoteEntries);
-    if (barKeys.length === 0 && quoteKeys.length === 0) return;
-
-    this.ctx.storage.transactionSync(() => {
-      for (const sym of barKeys) {
-        this.ctx.storage.sql.exec(
-          'INSERT OR REPLACE INTO price_bars (symbol, bars_json, updated_at) VALUES (?, ?, ?)',
-          sym,
-          JSON.stringify(barsEntries[sym]),
-          updatedAt
-        );
-      }
-      for (const sym of quoteKeys) {
-        this.ctx.storage.sql.exec(
-          'INSERT OR REPLACE INTO price_quotes (symbol, quote_json, updated_at) VALUES (?, ?, ?)',
-          sym,
-          JSON.stringify(quoteEntries[sym]),
-          updatedAt
-        );
-      }
-      this.setMeta('prices_updated_at', updatedAt);
-    });
-
-    const changedSyms = Array.from(new Set([...barKeys, ...quoteKeys]));
-    this.invalidateEphemeralForSymbols(changedSyms, ['chart:', 'details:']);
-  }
-
-  private mergeNewsEntriesSync(
-    entries: Record<string, CachedSymbolNews>,
-    updatedAt: string
-  ): void {
-    const keys = Object.keys(entries);
-    if (keys.length === 0) return;
-
-    this.ctx.storage.transactionSync(() => {
-      for (const sym of keys) {
-        this.ctx.storage.sql.exec(
-          'INSERT OR REPLACE INTO news_items (symbol, news_json, updated_at) VALUES (?, ?, ?)',
-          sym,
-          JSON.stringify(entries[sym]),
-          updatedAt
-        );
-      }
-      this.setMeta('news_updated_at', updatedAt);
-    });
-
-    this.invalidateEphemeralForSymbols(keys, ['details:']);
-  }
-
-  private invalidateEphemeralForSymbols(symbols: string[], prefixes: string[]): void {
-    for (const sym of symbols) {
-      const upper = sym.toUpperCase();
-      for (const prefix of prefixes) {
-        this.ctx.storage.sql.exec(
-          'DELETE FROM ephemeral_cache WHERE key LIKE ?',
-          `${prefix}${upper}:%`
-        );
-      }
-    }
-  }
-
   private async scheduleNextAlarm(): Promise<void> {
-    const priceJob = this.getJobState('price_job');
-    const newsJob = this.getJobState('news_job');
+    const [priceJob, newsJob] = await Promise.all([
+      this.getJobState('price_job'),
+      this.getJobState('news_job'),
+    ]);
 
     const dueTimes: number[] = [];
     if (priceJob.status.running && priceJob.remaining.length > 0) {
@@ -198,75 +79,6 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
 
     const nextAt = Math.max(Date.now() + 50, Math.min(...dueTimes));
     await this.ctx.storage.setAlarm(nextAt);
-  }
-
-  private streamCachedPrices(): Response {
-    const encoder = new TextEncoder();
-    const updatedAt = this.getMeta<string | null>('prices_updated_at');
-    const sql = this.ctx.storage.sql;
-
-    const stream = new ReadableStream({
-      start(controller) {
-        controller.enqueue(encoder.encode(`{"updatedAt":${JSON.stringify(updatedAt)},"barsBySymbol":{`));
-        let firstBar = true;
-        for (const row of sql.exec<{ symbol: string; bars_json: string }>(
-          'SELECT symbol, bars_json FROM price_bars ORDER BY symbol'
-        )) {
-          const prefix = firstBar ? '' : ',';
-          firstBar = false;
-          controller.enqueue(encoder.encode(`${prefix}${JSON.stringify(row.symbol)}:${row.bars_json}`));
-        }
-        controller.enqueue(encoder.encode('},"quotesBySymbol":{'));
-        let firstQuote = true;
-        for (const row of sql.exec<{ symbol: string; quote_json: string }>(
-          'SELECT symbol, quote_json FROM price_quotes ORDER BY symbol'
-        )) {
-          const prefix = firstQuote ? '' : ',';
-          firstQuote = false;
-          controller.enqueue(encoder.encode(`${prefix}${JSON.stringify(row.symbol)}:${row.quote_json}`));
-        }
-        controller.enqueue(encoder.encode('}}'));
-        controller.close();
-      },
-    });
-
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      },
-    });
-  }
-
-  private streamCachedNews(): Response {
-    const encoder = new TextEncoder();
-    const updatedAt = this.getMeta<string | null>('news_updated_at');
-    const sql = this.ctx.storage.sql;
-
-    const stream = new ReadableStream({
-      start(controller) {
-        controller.enqueue(encoder.encode(`{"updatedAt":${JSON.stringify(updatedAt)},"newsBySymbol":{`));
-        let first = true;
-        for (const row of sql.exec<{ symbol: string; news_json: string }>(
-          'SELECT symbol, news_json FROM news_items ORDER BY symbol'
-        )) {
-          const prefix = first ? '' : ',';
-          first = false;
-          controller.enqueue(encoder.encode(`${prefix}${JSON.stringify(row.symbol)}:${row.news_json}`));
-        }
-        controller.enqueue(encoder.encode('}}'));
-        controller.close();
-      },
-    });
-
-    return new Response(stream, {
-      status: 200,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store',
-      },
-    });
   }
 
   private createInitialJobState(
@@ -341,7 +153,7 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       Array.from({ length: Math.min(PRICE_ITEM_CONCURRENCY, batch.length) }, () => worker())
     );
 
-    const latest = this.getJobState('price_job');
+    const latest = await this.getJobState('price_job');
     if (!latest.status.running) return;
 
     const batchCompletedAt = new Date().toISOString();
@@ -349,7 +161,7 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       new Set([...Object.keys(barsBySymbol), ...Object.keys(quotesBySymbol)])
     );
     if (updatedSyms.length > 0) {
-      this.mergePriceEntriesSync(barsBySymbol, quotesBySymbol, batchCompletedAt);
+      await mergePriceEntries(this.env.DB, barsBySymbol, quotesBySymbol, batchCompletedAt);
     }
 
     const nextRemaining = job.remaining.slice(batch.length);
@@ -373,7 +185,7 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       nextRunAt,
     };
 
-    this.setMeta('price_job', nextState);
+    await setMeta(this.env.DB, 'price_job', nextState, batchCompletedAt);
   }
 
   private async runNewsBatch(job: StoredJobState): Promise<void> {
@@ -411,13 +223,13 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       Array.from({ length: Math.min(NEWS_ITEM_CONCURRENCY, batch.length) }, () => worker())
     );
 
-    const latest = this.getJobState('news_job');
+    const latest = await this.getJobState('news_job');
     if (!latest.status.running) return;
 
     const batchCompletedAt = new Date().toISOString();
     const updatedSyms = Object.keys(entries);
     if (updatedSyms.length > 0) {
-      this.mergeNewsEntriesSync(entries, batchCompletedAt);
+      await mergeNewsEntries(this.env.DB, entries, batchCompletedAt);
     }
 
     const nextRemaining = job.remaining.slice(batch.length);
@@ -441,16 +253,20 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       nextRunAt,
     };
 
-    this.setMeta('news_job', nextState);
+    await setMeta(this.env.DB, 'news_job', nextState, batchCompletedAt);
   }
 
   override async alarm(): Promise<void> {
     const now = Date.now();
-    const priceJob = this.getJobState('price_job');
-    const newsJob = this.getJobState('news_job');
+    const [priceJob, newsJob] = await Promise.all([
+      this.getJobState('price_job'),
+      this.getJobState('news_job'),
+    ]);
 
-    const priceDue = priceJob.status.running && priceJob.remaining.length > 0 && priceJob.nextRunAt <= now;
-    const newsDue = newsJob.status.running && newsJob.remaining.length > 0 && newsJob.nextRunAt <= now;
+    const priceDue =
+      priceJob.status.running && priceJob.remaining.length > 0 && priceJob.nextRunAt <= now;
+    const newsDue =
+      newsJob.status.running && newsJob.remaining.length > 0 && newsJob.nextRunAt <= now;
 
     if (priceDue) {
       await this.runPriceBatch(priceJob);
@@ -464,53 +280,6 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
   override async fetch(request: Request): Promise<Response> {
     const url = new URL(request.url);
     const { pathname } = url;
-
-    if (pathname === '/api/market/cached-prices' && request.method === 'GET') {
-      return this.streamCachedPrices();
-    }
-
-    if (pathname === '/api/market/cached-news' && request.method === 'GET') {
-      const symbol = (url.searchParams.get('symbol') ?? '').trim().toUpperCase();
-      if (symbol) {
-        const rows = this.ctx.storage.sql
-          .exec<{ news_json: string }>('SELECT news_json FROM news_items WHERE symbol = ?', symbol)
-          .toArray();
-        const entry = rows.length > 0 ? (JSON.parse(rows[0].news_json) as CachedSymbolNews) : null;
-        return jsonResponse({
-          symbol,
-          updatedAt: entry?.updatedAt ?? null,
-          query: entry?.query ?? null,
-          items: entry?.items ?? [],
-        });
-      }
-      return this.streamCachedNews();
-    }
-
-    if (pathname === '/api/market/price-status' && request.method === 'GET') {
-      const job = this.getJobState('price_job');
-      const pricesUpdatedAt = this.getMeta<string | null>('prices_updated_at');
-      const countRow = this.ctx.storage.sql
-        .exec<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM price_bars')
-        .one();
-      return jsonResponse({
-        ...job.status,
-        updatedAt: job.status.updatedAt ?? pricesUpdatedAt,
-        cachedCount: countRow.cnt,
-      });
-    }
-
-    if (pathname === '/api/market/news-status' && request.method === 'GET') {
-      const job = this.getJobState('news_job');
-      const newsUpdatedAt = this.getMeta<string | null>('news_updated_at');
-      const countRow = this.ctx.storage.sql
-        .exec<{ cnt: number }>('SELECT COUNT(*) AS cnt FROM news_items')
-        .one();
-      return jsonResponse({
-        ...job.status,
-        updatedAt: job.status.updatedAt ?? newsUpdatedAt,
-        cachedCount: countRow.cnt,
-      });
-    }
 
     if (pathname === '/api/market/update-all' && request.method === 'POST') {
       const body: any = await request.json().catch(() => ({}));
@@ -540,40 +309,36 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       let priceSymbols = symbols;
       let newsSymbols = symbols;
       if (mode === 'missing-only') {
-        const existingBars = new Set<string>();
-        for (const row of this.ctx.storage.sql.exec<{ symbol: string }>(
-          "SELECT symbol FROM price_bars WHERE bars_json != '[]'"
-        )) {
-          existingBars.add(row.symbol);
-        }
-        const existingNews = new Set<string>();
-        for (const row of this.ctx.storage.sql.exec<{ symbol: string }>(
-          'SELECT symbol FROM news_items'
-        )) {
-          existingNews.add(row.symbol);
-        }
-        priceSymbols = symbols.filter((s) => !existingBars.has(s));
-        newsSymbols = symbols.filter((s) => !existingNews.has(s));
+        const missing = await filterMissingSymbols(this.env.DB, symbols);
+        priceSymbols = missing.priceSymbols;
+        newsSymbols = missing.newsSymbols;
       }
 
-      const prevPriceJob = this.getJobState('price_job');
+      const [prevPriceJob, prevPricesUpdatedAt, prevNewsJob, prevNewsUpdatedAt] =
+        await Promise.all([
+          this.getJobState('price_job'),
+          getMeta<string | null>(this.env.DB, 'prices_updated_at'),
+          this.getJobState('news_job'),
+          getMeta<string | null>(this.env.DB, 'news_updated_at'),
+        ]);
+
       const priceJob = this.createInitialJobState(
         priceSymbols,
         PRICE_BATCH_SIZE,
         symbolNames,
-        prevPriceJob.status.updatedAt ?? this.getMeta<string | null>('prices_updated_at')
+        prevPriceJob.status.updatedAt ?? prevPricesUpdatedAt
       );
-      this.setMeta('price_job', priceJob);
+      await setMeta(this.env.DB, 'price_job', priceJob);
 
-      let newsJob = this.getJobState('news_job');
+      let newsJob = prevNewsJob;
       if (mode !== 'prices-only') {
         newsJob = this.createInitialJobState(
           newsSymbols,
           NEWS_BATCH_SIZE,
           symbolNames,
-          newsJob.status.updatedAt ?? this.getMeta<string | null>('news_updated_at')
+          prevNewsJob.status.updatedAt ?? prevNewsUpdatedAt
         );
-        this.setMeta('news_job', newsJob);
+        await setMeta(this.env.DB, 'news_job', newsJob);
       }
 
       await this.scheduleNextAlarm();
@@ -585,130 +350,23 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/market/cancel-update' && request.method === 'POST') {
-      const priceJob = this.getJobState('price_job');
-      const newsJob = this.getJobState('news_job');
+      const [priceJob, newsJob] = await Promise.all([
+        this.getJobState('price_job'),
+        this.getJobState('news_job'),
+      ]);
       priceJob.status = { ...priceJob.status, running: false, nextBatchAt: null };
       priceJob.remaining = [];
       newsJob.status = { ...newsJob.status, running: false, nextBatchAt: null };
       newsJob.remaining = [];
-      this.setMeta('price_job', priceJob);
-      this.setMeta('news_job', newsJob);
-      await this.ctx.storage.deleteAlarm();
+      await Promise.all([
+        setMeta(this.env.DB, 'price_job', priceJob),
+        setMeta(this.env.DB, 'news_job', newsJob),
+        this.ctx.storage.deleteAlarm(),
+      ]);
       return jsonResponse({
         priceStatus: priceJob.status,
         newsStatus: newsJob.status,
       });
-    }
-
-    if (pathname === '/api/market/admin/seed' && request.method === 'POST') {
-      const body: any = await request.json();
-      const updatedAt: string = body?.updatedAt ?? new Date().toISOString();
-      if (body?.type === 'prices') {
-        const barsBySymbol: Record<string, CandleBar[]> = body?.barsBySymbol ?? {};
-        const quotesBySymbol: Record<string, CachedQuote> = body?.quotesBySymbol ?? {};
-        this.mergePriceEntriesSync(barsBySymbol, quotesBySymbol, updatedAt);
-        return jsonResponse({
-          ok: true,
-          insertedBars: Object.keys(barsBySymbol).length,
-          insertedQuotes: Object.keys(quotesBySymbol).length,
-        });
-      }
-      if (body?.type === 'news') {
-        const newsBySymbol: Record<string, CachedSymbolNews> = body?.newsBySymbol ?? {};
-        this.mergeNewsEntriesSync(newsBySymbol, updatedAt);
-        return jsonResponse({
-          ok: true,
-          insertedNews: Object.keys(newsBySymbol).length,
-        });
-      }
-      return jsonResponse({ error: 'Invalid seed payload type' }, 400);
-    }
-
-    if (pathname === '/internal/symbol-bars' && request.method === 'GET') {
-      const symbol = (url.searchParams.get('symbol') ?? '').trim().toUpperCase();
-      const barRows = this.ctx.storage.sql
-        .exec<{ bars_json: string }>('SELECT bars_json FROM price_bars WHERE symbol = ?', symbol)
-        .toArray();
-      const quoteRows = this.ctx.storage.sql
-        .exec<{ quote_json: string }>('SELECT quote_json FROM price_quotes WHERE symbol = ?', symbol)
-        .toArray();
-      return jsonResponse({
-        updatedAt: this.getMeta<string | null>('prices_updated_at'),
-        bars: barRows.length > 0 ? JSON.parse(barRows[0].bars_json) : null,
-        quote: quoteRows.length > 0 ? JSON.parse(quoteRows[0].quote_json) : null,
-      });
-    }
-
-    if (pathname === '/internal/all-quotes' && request.method === 'GET') {
-      const quotesBySymbol: Record<string, CachedQuote> = {};
-      for (const row of this.ctx.storage.sql.exec<{ symbol: string; quote_json: string }>(
-        'SELECT symbol, quote_json FROM price_quotes'
-      )) {
-        quotesBySymbol[row.symbol] = JSON.parse(row.quote_json);
-      }
-      return jsonResponse({
-        updatedAt: this.getMeta<string | null>('prices_updated_at'),
-        quotesBySymbol,
-      });
-    }
-
-    if (pathname === '/internal/merge-prices' && request.method === 'POST') {
-      const body: any = await request.json();
-      this.mergePriceEntriesSync(
-        body?.barsEntries ?? {},
-        body?.quoteEntries ?? {},
-        body?.updatedAt ?? new Date().toISOString()
-      );
-      return jsonResponse({ ok: true });
-    }
-
-    if (pathname === '/internal/merge-news' && request.method === 'POST') {
-      const body: any = await request.json();
-      this.mergeNewsEntriesSync(
-        body?.entries ?? {},
-        body?.updatedAt ?? new Date().toISOString()
-      );
-      return jsonResponse({ ok: true });
-    }
-
-    if (pathname === '/internal/ephemeral' && request.method === 'GET') {
-      const key = url.searchParams.get('key') ?? '';
-      const rows = this.ctx.storage.sql
-        .exec<{ value_json: string; expires_at: number }>(
-          'SELECT value_json, expires_at FROM ephemeral_cache WHERE key = ?',
-          key
-        )
-        .toArray();
-      if (rows.length === 0 || rows[0].expires_at <= Date.now()) {
-        if (rows.length > 0) {
-          this.ctx.storage.sql.exec('DELETE FROM ephemeral_cache WHERE key = ?', key);
-        }
-        return jsonResponse({ hit: false, value: null });
-      }
-      return jsonResponse({ hit: true, value: JSON.parse(rows[0].value_json) });
-    }
-
-    if (pathname === '/internal/ephemeral' && request.method === 'PUT') {
-      const body: any = await request.json();
-      const key = String(body?.key ?? '');
-      const ttlMs = Number(body?.ttlMs ?? 0);
-      if (key && ttlMs > 0) {
-        this.ctx.storage.sql.exec(
-          'INSERT OR REPLACE INTO ephemeral_cache (key, value_json, expires_at) VALUES (?, ?, ?)',
-          key,
-          JSON.stringify(body.value),
-          Date.now() + ttlMs
-        );
-      }
-      return jsonResponse({ ok: true });
-    }
-
-    if (pathname === '/internal/ephemeral' && request.method === 'DELETE') {
-      const key = url.searchParams.get('key') ?? '';
-      if (key) {
-        this.ctx.storage.sql.exec('DELETE FROM ephemeral_cache WHERE key = ?', key);
-      }
-      return jsonResponse({ ok: true });
     }
 
     return jsonResponse({ error: 'Not found' }, 404);

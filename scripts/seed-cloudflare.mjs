@@ -23,6 +23,31 @@ async function postSeedChunk(payload) {
   return res.json();
 }
 
+async function seedStocks() {
+  let stocks = [];
+  try {
+    const mod = await import('../src/data/sampleData.ts');
+    if (Array.isArray(mod.SYMBOLS)) {
+      stocks = mod.SYMBOLS;
+    }
+  } catch {
+    console.log('[seed] Skipping stocks (run via tsx / npm run cf:seed to include src/data/sampleData.ts)');
+    return;
+  }
+  if (stocks.length === 0) return;
+  console.log(`[seed] Uploading ${stocks.length} stock definitions to ${targetBase}...`);
+  const updatedAt = new Date().toISOString();
+  for (let i = 0; i < stocks.length; i += CHUNK_SIZE) {
+    const chunk = stocks.slice(i, i + CHUNK_SIZE);
+    await postSeedChunk({
+      type: 'stocks',
+      updatedAt,
+      stocks: chunk,
+    });
+    console.log(`[seed] Stocks: ${Math.min(i + CHUNK_SIZE, stocks.length)}/${stocks.length}`);
+  }
+}
+
 async function seedPrices() {
   const filePath = path.resolve(process.cwd(), 'data', 'prices-cache.json');
   let raw;
@@ -91,6 +116,7 @@ async function seedNews() {
 }
 
 async function main() {
+  await seedStocks();
   await seedPrices();
   await seedNews();
   console.log('[seed] Done.');

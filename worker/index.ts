@@ -1,14 +1,15 @@
 import type { Env } from './env';
 import type {
+  BatchJobStatus,
   CachedQuote,
   CachedSymbolNews,
   CandleBar,
-  NewsArticle,
   TimeframeKey,
 } from '../server/core/marketTypes';
 import {
   DETAILS_TTL_MS,
   HOLIDAY_MASTER_TTL_MS,
+  INITIAL_BATCH_STATUS,
   MARKET_STATUS_TTL_MS,
   NIFTY500_TTL_MS,
   TIMEFRAME_SPEC,
@@ -33,81 +34,178 @@ import {
   toNseSymbol,
   toYahooSymbol,
 } from '../server/core/marketFetchers';
+import {
+  StockRecord,
+  buildCachedNewsResponse,
+  buildCachedPricesResponse,
+  deleteEphemeral,
+  getAllQuotes,
+  getAllStocks,
+  getCachedNewsForSymbol,
+  getCachedNewsStats,
+  getCachedPriceStats,
+  getEphemeral,
+  getMeta,
+  getStockDetailsCache,
+  getSymbolBarsAndQuote,
+  getTimeframeChartCache,
+  jsonResponse,
+  mergeNewsEntries,
+  mergePriceEntries,
+  saveStockDetailsCache,
+  saveTimeframeChartCache,
+  setEphemeral,
+  upsertStocks,
+} from './db/market-db';
 
 export { MarketCoordinatorDO } from './durable/market-coordinator';
-
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-    },
-  });
-}
 
 function getCoordinator(env: Env): DurableObjectStub {
   const id = env.MARKET_COORDINATOR.idFromName('global');
   return env.MARKET_COORDINATOR.get(id);
 }
 
-async function doGetJson<T>(stub: DurableObjectStub, path: string): Promise<T> {
-  const res = await stub.fetch(`https://do.internal${path}`);
-  return res.json() as Promise<T>;
-}
-
-async function doPostJson<T>(stub: DurableObjectStub, path: string, body: unknown): Promise<T> {
-  const res = await stub.fetch(`https://do.internal${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  return res.json() as Promise<T>;
-}
-
-async function getEphemeral<T>(stub: DurableObjectStub, key: string): Promise<T | null> {
-  const data = await doGetJson<{ hit: boolean; value: T | null }>(
-    stub,
-    `/internal/ephemeral?key=${encodeURIComponent(key)}`
-  );
-  return data.hit ? data.value : null;
-}
-
-async function setEphemeral(
-  stub: DurableObjectStub,
-  key: string,
-  value: unknown,
-  ttlMs: number
-): Promise<void> {
-  await stub.fetch('https://do.internal/internal/ephemeral', {
-    method: 'PUT',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ key, value, ttlMs }),
-  });
-}
-
-function createDoNseCookieStore(stub: DurableObjectStub): NseCookieStore {
+function createD1NseCookieStore(db: D1Database): NseCookieStore {
   const KEY = 'nse_cookie';
   return {
     async get() {
-      return getEphemeral<string>(stub, KEY);
+      return getEphemeral<string>(db, KEY);
     },
     async set(cookie: string, ttlMs: number) {
-      await setEphemeral(stub, KEY, cookie, ttlMs);
+      await setEphemeral(db, KEY, cookie, ttlMs);
     },
     async clear() {
-      await stub.fetch(`https://do.internal/internal/ephemeral?key=${encodeURIComponent(KEY)}`, {
-        method: 'DELETE',
-      });
+      await deleteEphemeral(db, KEY);
     },
   };
 }
 
-async function handleRefreshQuotes(
-  request: Request,
-  stub: DurableObjectStub,
-  env: Env
-): Promise<Response> {
+async function handlePriceStatus(env: Env): Promise<Response> {
+  const [job, stats] = await Promise.all([
+    getMeta<{ status: BatchJobStatus }>(env.DB, 'price_job'),
+    getCachedPriceStats(env.DB),
+  ]);
+  const status = job?.status ?? INITIAL_BATCH_STATUS;
+  return jsonResponse({
+    ...status,
+    updatedAt: status.updatedAt ?? stats.pricesUpdatedAt,
+    cachedCount: stats.cachedCount,
+  });
+}
+
+async function handleNewsStatus(env: Env): Promise<Response> {
+  const [job, stats] = await Promise.all([
+    getMeta<{ status: BatchJobStatus }>(env.DB, 'news_job'),
+    getCachedNewsStats(env.DB),
+  ]);
+  const status = job?.status ?? INITIAL_BATCH_STATUS;
+  return jsonResponse({
+    ...status,
+    updatedAt: status.updatedAt ?? stats.newsUpdatedAt,
+    cachedCount: stats.cachedCount,
+  });
+}
+
+async function handleGetStocks(env: Env): Promise<Response> {
+  const data = await getAllStocks(env.DB);
+  return jsonResponse({
+    updatedAt: data.updatedAt,
+    count: data.stocks.length,
+    stocks: data.stocks,
+  });
+}
+
+async function handleUpsertStocks(request: Request, env: Env): Promise<Response> {
+  const body: any = await request.json().catch(() => ({}));
+  const rawList: unknown[] = Array.isArray(body?.stocks) ? body.stocks : [];
+  const stocks: StockRecord[] = rawList
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      symbol: String(item['symbol'] ?? '').trim().toUpperCase(),
+      name: String(item['name'] ?? '').trim() || String(item['symbol'] ?? '').trim().toUpperCase(),
+      sector: String(item['sector'] ?? 'Custom').trim() || 'Custom',
+      watchlists: Array.isArray(item['watchlists'])
+        ? item['watchlists'].filter((w): w is string => typeof w === 'string' && w.trim().length > 0)
+        : ['AllCash'],
+      basePrice: Number(item['basePrice'] ?? 0) || 0,
+      isCustom: Boolean(item['isCustom']),
+    }))
+    .filter((s) => s.symbol.length > 0);
+
+  if (stocks.length === 0) {
+    return jsonResponse({ error: 'stocks array is required' }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const upserted = await upsertStocks(env.DB, stocks, nowIso);
+  return jsonResponse({ ok: true, updatedAt: nowIso, upserted });
+}
+
+async function handleImportBars(request: Request, env: Env): Promise<Response> {
+  const body: any = await request.json().catch(() => ({}));
+  const symbol = typeof body?.symbol === 'string' ? body.symbol.trim().toUpperCase() : '';
+  const rawBars: unknown[] = Array.isArray(body?.bars) ? body.bars : [];
+
+  if (!symbol || rawBars.length === 0) {
+    return jsonResponse({ error: 'symbol and non-empty bars array are required' }, 400);
+  }
+
+  const bars: CandleBar[] = rawBars
+    .filter((b): b is Record<string, unknown> => Boolean(b && typeof b === 'object'))
+    .map((b) => ({
+      date: String(b['date'] ?? '').trim(),
+      open: Number(b['open']),
+      high: Number(b['high']),
+      low: Number(b['low']),
+      close: Number(b['close']),
+      volume: Number(b['volume'] ?? 0) || 0,
+      oi: Number(b['oi'] ?? 0) || 0,
+    }))
+    .filter((b) => b.date.length > 0 && Number.isFinite(b.open) && Number.isFinite(b.close));
+
+  if (bars.length === 0) {
+    return jsonResponse({ error: 'No valid OHLCV bars provided' }, 400);
+  }
+
+  const nowIso = new Date().toISOString();
+  const last = bars[bars.length - 1];
+  const prev = bars[bars.length - 2] ?? last;
+  const prevClose = prev.close || last.close;
+  const changePct = prevClose ? ((last.close - prevClose) / prevClose) * 100 : 0;
+  const quote: CachedQuote = {
+    price: Number(last.close.toFixed(2)),
+    prevClose: Number(prevClose.toFixed(2)),
+    changePct: Number(changePct.toFixed(2)),
+  };
+
+  const watchlists = Array.isArray(body?.watchlists)
+    ? body.watchlists.filter((w: unknown): w is string => typeof w === 'string' && w.trim().length > 0)
+    : ['AllCash'];
+
+  const stockRecord: StockRecord = {
+    symbol,
+    name: typeof body?.name === 'string' && body.name.trim() ? body.name.trim() : 'Imported EOD Symbol',
+    sector: typeof body?.sector === 'string' && body.sector.trim() ? body.sector.trim() : 'Custom',
+    watchlists: watchlists.length > 0 ? watchlists : ['AllCash'],
+    basePrice: quote.price,
+    isCustom: true,
+  };
+
+  await Promise.all([
+    upsertStocks(env.DB, [stockRecord], nowIso),
+    mergePriceEntries(env.DB, { [symbol]: bars }, { [symbol]: quote }, nowIso),
+  ]);
+
+  return jsonResponse({
+    ok: true,
+    symbol,
+    barCount: bars.length,
+    quote,
+    updatedAt: nowIso,
+  });
+}
+
+async function handleRefreshQuotes(request: Request, env: Env): Promise<Response> {
   const body: any = await request.json().catch(() => ({}));
   const rawSymbols: string[] = Array.isArray(body?.symbols)
     ? body.symbols
@@ -117,7 +215,7 @@ async function handleRefreshQuotes(
   const requested = Array.from(new Set(rawSymbols));
   const indexName = typeof body?.index === 'string' ? body.index.trim().toUpperCase() : '';
 
-  const cookieStore = createDoNseCookieStore(stub);
+  const cookieStore = createD1NseCookieStore(env.DB);
   const quotesBySymbol: Record<string, CachedQuote> = {};
   let usedNse = false;
   let usedYahoo = false;
@@ -159,11 +257,7 @@ async function handleRefreshQuotes(
   const nowIso = new Date().toISOString();
   const updatedCount = Object.keys(quotesBySymbol).length;
   if (updatedCount > 0) {
-    await doPostJson(stub, '/internal/merge-prices', {
-      barsEntries: {},
-      quoteEntries: quotesBySymbol,
-      updatedAt: nowIso,
-    });
+    await mergePriceEntries(env.DB, {}, quotesBySymbol, nowIso);
   }
 
   const source: 'nse+yahoo' | 'yahoo' | 'nse' =
@@ -177,29 +271,21 @@ async function handleRefreshQuotes(
   });
 }
 
-async function handleGetNifty500(
-  url: URL,
-  stub: DurableObjectStub,
-  env: Env
-): Promise<Response> {
+async function handleGetNifty500(url: URL, env: Env): Promise<Response> {
   const forceRefresh = url.searchParams.get('refresh') === '1';
   const CACHE_KEY = 'nifty500_payload';
 
   if (!forceRefresh) {
-    const cached = await getEphemeral<unknown>(stub, CACHE_KEY);
+    const cached = await getEphemeral<unknown>(env.DB, CACHE_KEY);
     if (cached) return jsonResponse(cached);
   }
 
-  const cookieStore = createDoNseCookieStore(stub);
+  const cookieStore = createD1NseCookieStore(env.DB);
   try {
     const nseData = await fetchNseNifty500Index(cookieStore, env.NSE_PROXY_URL);
     const nowIso = new Date().toISOString();
     if (Object.keys(nseData.quotesBySymbol).length > 0) {
-      await doPostJson(stub, '/internal/merge-prices', {
-        barsEntries: {},
-        quoteEntries: nseData.quotesBySymbol,
-        updatedAt: nowIso,
-      });
+      await mergePriceEntries(env.DB, {}, nseData.quotesBySymbol, nowIso);
     }
     const payload = {
       index: 'NIFTY 500',
@@ -210,13 +296,10 @@ async function handleGetNifty500(
       constituents: nseData.constituents,
       quotesBySymbol: nseData.quotesBySymbol,
     };
-    await setEphemeral(stub, CACHE_KEY, payload, NIFTY500_TTL_MS);
+    await setEphemeral(env.DB, CACHE_KEY, payload, NIFTY500_TTL_MS);
     return jsonResponse(payload);
   } catch {
-    const cachedQuotes = await doGetJson<{
-      updatedAt: string | null;
-      quotesBySymbol: Record<string, CachedQuote>;
-    }>(stub, '/internal/all-quotes');
+    const cachedQuotes = await getAllQuotes(env.DB);
     const constituents = Object.entries(cachedQuotes.quotesBySymbol).map(([symbol, q]) => ({
       symbol,
       companyName: null,
@@ -243,11 +326,7 @@ async function handleGetNifty500(
   }
 }
 
-async function handleStockDetails(
-  url: URL,
-  stub: DurableObjectStub,
-  env: Env
-): Promise<Response> {
+async function handleStockDetails(url: URL, env: Env): Promise<Response> {
   const symbol = (url.searchParams.get('symbol') ?? '').trim().toUpperCase();
   const companyNameParam = (url.searchParams.get('name') ?? '').trim();
   const forceRefresh = url.searchParams.get('refresh') === '1';
@@ -256,13 +335,12 @@ async function handleStockDetails(
     return jsonResponse({ error: 'symbol query parameter is required' }, 400);
   }
 
-  const cacheKey = `details:${symbol}:${companyNameParam}`;
   if (!forceRefresh) {
-    const cached = await getEphemeral<unknown>(stub, cacheKey);
+    const cached = await getStockDetailsCache(env.DB, symbol, companyNameParam);
     if (cached) return jsonResponse(cached);
   }
 
-  const cookieStore = createDoNseCookieStore(stub);
+  const cookieStore = createD1NseCookieStore(env.DB);
   const isIndex = isIndexSymbol(symbol);
   const nseSym = toNseSymbol(symbol);
   const yahooSym = toYahooSymbol(symbol);
@@ -293,13 +371,7 @@ async function handleStockDetails(
 
   const { cleanSearchName, newsQuery } = buildNewsQuery(symbol, resolvedCompanyName);
 
-  const cachedNewsEntry = await doGetJson<{
-    symbol: string;
-    updatedAt: string | null;
-    query: string | null;
-    items: NewsArticle[];
-  }>(stub, `/api/market/cached-news?symbol=${encodeURIComponent(symbol)}`);
-
+  const cachedNewsEntry = await getCachedNewsForSymbol(env.DB, symbol);
   const hasCachedNews = Boolean(cachedNewsEntry.updatedAt);
   const shouldFetchNews = forceRefresh || !hasCachedNews;
 
@@ -308,8 +380,8 @@ async function handleStockDetails(
     fetchWikipediaSummary(cleanSearchName || symbol),
   ]);
 
-  let resolvedNews: NewsArticle[] = cachedNewsEntry.items ?? [];
-  let newsUpdatedAt: string | null = cachedNewsEntry.updatedAt ?? null;
+  let resolvedNews = cachedNewsEntry.items ?? [];
+  let newsUpdatedAt = cachedNewsEntry.updatedAt ?? null;
   if (shouldFetchNews && newsRes.status === 'fulfilled') {
     resolvedNews = newsRes.value;
     const nowIso = new Date().toISOString();
@@ -319,10 +391,7 @@ async function handleStockDetails(
       query: newsQuery,
       items: resolvedNews,
     };
-    await doPostJson(stub, '/internal/merge-news', {
-      entries: { [symbol]: entry },
-      updatedAt: nowIso,
-    });
+    await mergeNewsEntries(env.DB, { [symbol]: entry }, nowIso);
   }
 
   const payload = buildStockDetailsPayload({
@@ -341,11 +410,17 @@ async function handleStockDetails(
     wiki: wikiRes.status === 'fulfilled' ? wikiRes.value : null,
   });
 
-  await setEphemeral(stub, cacheKey, payload, DETAILS_TTL_MS);
+  await saveStockDetailsCache(
+    env.DB,
+    symbol,
+    companyNameParam || resolvedCompanyName,
+    payload,
+    DETAILS_TTL_MS
+  );
   return jsonResponse(payload);
 }
 
-async function handleChartTimeframe(url: URL, stub: DurableObjectStub): Promise<Response> {
+async function handleChartTimeframe(url: URL, env: Env): Promise<Response> {
   const symbol = (url.searchParams.get('symbol') ?? '').trim().toUpperCase();
   const tfParam = (url.searchParams.get('timeframe') ?? 'D').trim() as TimeframeKey;
   const forceRefresh = url.searchParams.get('refresh') === '1';
@@ -358,9 +433,8 @@ async function handleChartTimeframe(url: URL, stub: DurableObjectStub): Promise<
   }
 
   const spec = TIMEFRAME_SPEC[tfParam];
-  const cacheKey = `chart:${symbol}:${tfParam}`;
   if (!forceRefresh) {
-    const cached = await getEphemeral<unknown>(stub, cacheKey);
+    const cached = await getTimeframeChartCache(env.DB, symbol, tfParam);
     if (cached) return jsonResponse(cached);
   }
 
@@ -380,21 +454,31 @@ async function handleChartTimeframe(url: URL, stub: DurableObjectStub): Promise<
         const livePrice = num(meta?.regularMarketPrice) ?? last.close;
         const prevClose = num(meta?.chartPreviousClose) ?? prev.close ?? livePrice;
         const changePct = prevClose ? ((livePrice - prevClose) / prevClose) * 100 : 0;
+        const fetchedAt = new Date().toISOString();
+        const quote = {
+          price: Number(livePrice.toFixed(2)),
+          prevClose: Number(prevClose.toFixed(2)),
+          changePct: Number(changePct.toFixed(2)),
+        };
         const payload = {
           symbol,
           timeframe: tfParam,
           yahooSymbol: resolvedYahooSym,
           delayed: true,
           source: 'yahoo' as const,
-          fetchedAt: new Date().toISOString(),
+          fetchedAt,
           bars,
-          quote: {
-            price: Number(livePrice.toFixed(2)),
-            prevClose: Number(prevClose.toFixed(2)),
-            changePct: Number(changePct.toFixed(2)),
-          },
+          quote,
         };
-        await setEphemeral(stub, cacheKey, payload, spec.ttlMs);
+        await saveTimeframeChartCache(env.DB, {
+          symbol,
+          timeframe: tfParam,
+          yahooSymbol: resolvedYahooSym,
+          bars,
+          quote,
+          fetchedAt,
+          ttlMs: spec.ttlMs,
+        });
         return jsonResponse(payload);
       }
     } catch (err) {
@@ -403,12 +487,7 @@ async function handleChartTimeframe(url: URL, stub: DurableObjectStub): Promise<
   }
 
   if (tfParam === 'D' || tfParam === 'W') {
-    const cachedSym = await doGetJson<{
-      updatedAt: string | null;
-      bars: CandleBar[] | null;
-      quote: CachedQuote | null;
-    }>(stub, `/internal/symbol-bars?symbol=${encodeURIComponent(symbol)}`);
-
+    const cachedSym = await getSymbolBarsAndQuote(env.DB, symbol);
     if (cachedSym.bars && cachedSym.bars.length > 0) {
       const bars = tfParam === 'W' ? aggregateDailyToWeekly(cachedSym.bars) : cachedSym.bars;
       return jsonResponse({
@@ -435,11 +514,7 @@ async function handleChartTimeframe(url: URL, stub: DurableObjectStub): Promise<
   );
 }
 
-async function handleIndianMarketStatus(
-  url: URL,
-  stub: DurableObjectStub,
-  env: Env
-): Promise<Response> {
+async function handleIndianMarketStatus(url: URL, env: Env): Promise<Response> {
   const forceRefresh = url.searchParams.get('refresh') === '1';
   const STATUS_KEY = 'nse_market_status';
   const HOLIDAY_KEY = 'nse_holiday_master';
@@ -447,14 +522,14 @@ async function handleIndianMarketStatus(
   let statusPayload = forceRefresh
     ? null
     : await getEphemeral<{ capitalMarketStatus: string | null; tradeDate: string | null }>(
-        stub,
+        env.DB,
         STATUS_KEY
       );
   let holidaysPayload = forceRefresh
     ? null
-    : await getEphemeral<Record<string, string>>(stub, HOLIDAY_KEY);
+    : await getEphemeral<Record<string, string>>(env.DB, HOLIDAY_KEY);
 
-  const cookieStore = createDoNseCookieStore(stub);
+  const cookieStore = createD1NseCookieStore(env.DB);
   const [statusRes, holidayRes] = await Promise.allSettled([
     statusPayload
       ? Promise.resolve(null)
@@ -489,7 +564,7 @@ async function handleIndianMarketStatus(
         capitalMarketStatus: cm.marketStatus ? String(cm.marketStatus) : null,
         tradeDate: parseNseDateToIso(cm.tradeDate),
       };
-      await setEphemeral(stub, STATUS_KEY, statusPayload, MARKET_STATUS_TTL_MS);
+      await setEphemeral(env.DB, STATUS_KEY, statusPayload, MARKET_STATUS_TTL_MS);
       source = 'nse';
     }
   }
@@ -506,7 +581,7 @@ async function handleIndianMarketStatus(
     }
     if (Object.keys(parsed).length > 0) {
       holidaysPayload = parsed;
-      await setEphemeral(stub, HOLIDAY_KEY, parsed, HOLIDAY_MASTER_TTL_MS);
+      await setEphemeral(env.DB, HOLIDAY_KEY, parsed, HOLIDAY_MASTER_TTL_MS);
       source = 'nse';
     }
   } else if (holidaysPayload) {
@@ -520,6 +595,39 @@ async function handleIndianMarketStatus(
     holidays: holidaysPayload ?? {},
     source,
   });
+}
+
+async function handleAdminSeed(request: Request, env: Env): Promise<Response> {
+  if (!isSeedAuthorized(request, env)) {
+    return jsonResponse({ error: 'Unauthorized' }, 401);
+  }
+  const body: any = await request.json();
+  const updatedAt: string = body?.updatedAt ?? new Date().toISOString();
+
+  if (body?.type === 'stocks') {
+    const stocks: StockRecord[] = Array.isArray(body?.stocks) ? body.stocks : [];
+    const insertedStocks = await upsertStocks(env.DB, stocks, updatedAt);
+    return jsonResponse({ ok: true, insertedStocks });
+  }
+  if (body?.type === 'prices') {
+    const barsBySymbol: Record<string, CandleBar[]> = body?.barsBySymbol ?? {};
+    const quotesBySymbol: Record<string, CachedQuote> = body?.quotesBySymbol ?? {};
+    await mergePriceEntries(env.DB, barsBySymbol, quotesBySymbol, updatedAt);
+    return jsonResponse({
+      ok: true,
+      insertedBars: Object.keys(barsBySymbol).length,
+      insertedQuotes: Object.keys(quotesBySymbol).length,
+    });
+  }
+  if (body?.type === 'news') {
+    const newsBySymbol: Record<string, CachedSymbolNews> = body?.newsBySymbol ?? {};
+    await mergeNewsEntries(env.DB, newsBySymbol, updatedAt);
+    return jsonResponse({
+      ok: true,
+      insertedNews: Object.keys(newsBySymbol).length,
+    });
+  }
+  return jsonResponse({ error: 'Invalid seed payload type' }, 400);
 }
 
 function isSeedAuthorized(request: Request, env: Env): boolean {
@@ -541,40 +649,58 @@ export default {
     }
 
     try {
-      const stub = getCoordinator(env);
-
       if (url.pathname === '/api/market/admin/seed' && request.method === 'POST') {
-        if (!isSeedAuthorized(request, env)) {
-          return jsonResponse({ error: 'Unauthorized' }, 401);
+        return await handleAdminSeed(request, env);
+      }
+
+      if (url.pathname === '/api/market/stocks' && request.method === 'GET') {
+        return await handleGetStocks(env);
+      }
+      if (url.pathname === '/api/market/stocks' && request.method === 'POST') {
+        return await handleUpsertStocks(request, env);
+      }
+      if (url.pathname === '/api/market/import-bars' && request.method === 'POST') {
+        return await handleImportBars(request, env);
+      }
+
+      if (url.pathname === '/api/market/cached-prices' && request.method === 'GET') {
+        return await buildCachedPricesResponse(env.DB);
+      }
+      if (url.pathname === '/api/market/cached-news' && request.method === 'GET') {
+        const symbol = (url.searchParams.get('symbol') ?? '').trim().toUpperCase();
+        if (symbol) {
+          return jsonResponse(await getCachedNewsForSymbol(env.DB, symbol));
         }
-        return stub.fetch(request);
+        return await buildCachedNewsResponse(env.DB);
+      }
+      if (url.pathname === '/api/market/price-status' && request.method === 'GET') {
+        return await handlePriceStatus(env);
+      }
+      if (url.pathname === '/api/market/news-status' && request.method === 'GET') {
+        return await handleNewsStatus(env);
       }
 
       if (
-        (url.pathname === '/api/market/cached-prices' && request.method === 'GET') ||
-        (url.pathname === '/api/market/cached-news' && request.method === 'GET') ||
-        (url.pathname === '/api/market/price-status' && request.method === 'GET') ||
-        (url.pathname === '/api/market/news-status' && request.method === 'GET') ||
         (url.pathname === '/api/market/update-all' && request.method === 'POST') ||
         (url.pathname === '/api/market/cancel-update' && request.method === 'POST')
       ) {
-        return stub.fetch(request);
+        return getCoordinator(env).fetch(request);
       }
 
       if (url.pathname === '/api/market/refresh-quotes' && request.method === 'POST') {
-        return await handleRefreshQuotes(request, stub, env);
+        return await handleRefreshQuotes(request, env);
       }
       if (url.pathname === '/api/market/nifty500' && request.method === 'GET') {
-        return await handleGetNifty500(url, stub, env);
+        return await handleGetNifty500(url, env);
       }
       if (url.pathname === '/api/market/chart' && request.method === 'GET') {
-        return await handleChartTimeframe(url, stub);
+        return await handleChartTimeframe(url, env);
       }
       if (url.pathname === '/api/market/stock-details' && request.method === 'GET') {
-        return await handleStockDetails(url, stub, env);
+        return await handleStockDetails(url, env);
       }
       if (url.pathname === '/api/market/status' && request.method === 'GET') {
-        return await handleIndianMarketStatus(url, stub, env);
+        return await handleIndianMarketStatus(url, env);
       }
 
       return jsonResponse({ error: 'Not found' }, 404);
