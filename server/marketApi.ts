@@ -1,149 +1,91 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import {
+  BatchJobStatus,
+  CachedQuote,
+  CachedSymbolNews,
+  CandleBar,
+  DETAILS_TTL_MS,
+  HOLIDAY_MASTER_TTL_MS,
+  INITIAL_BATCH_STATUS,
+  MARKET_STATUS_TTL_MS,
+  NewsArticle,
+  NewsBatchStatus,
+  NewsCacheFile,
+  NEWS_BATCH_INTERVAL_MS,
+  NEWS_BATCH_SIZE,
+  NEWS_ITEM_CONCURRENCY,
+  NEWS_ITEM_DELAY_MS,
+  NIFTY500_TTL_MS,
+  PRICE_BATCH_INTERVAL_MS,
+  PRICE_BATCH_SIZE,
+  PRICE_ITEM_CONCURRENCY,
+  PRICE_ITEM_DELAY_MS,
+  PriceBatchStatus,
+  PriceCacheFile,
+  TIMEFRAME_SPEC,
+  TimeframeKey,
+} from './core/marketTypes';
+import {
+  aggregateDailyToWeekly,
+  buildNewsQuery,
+  buildStockDetailsPayload,
+  createMemoryNseCookieStore,
+  fetchGoogleNews,
+  fetchNseAnnouncements,
+  fetchNseJson,
+  fetchNseNifty500Index,
+  fetchNseQuarters,
+  fetchNseRatios,
+  fetchWikipediaSummary,
+  fetchYahooChartForSymbol,
+  fetchYahooSparkQuotes,
+  isIndexSymbol,
+  num,
+  parseNseDateToIso,
+  toNseSymbol,
+  toYahooSymbol,
+} from './core/marketFetchers';
 
-export interface CandleBar {
-  date: string;
-  open: number;
-  high: number;
-  low: number;
-  close: number;
-  volume: number;
-  oi: number;
-}
-
-export interface CachedQuote {
-  price: number;
-  prevClose: number;
-  changePct: number;
-}
-
-export interface NewsArticle {
-  title: string;
-  link: string;
-  pubDate: string;
-  source: string;
-}
-
-export interface CachedSymbolNews {
-  updatedAt: string;
-  query: string;
-  items: NewsArticle[];
-}
-
-interface NewsCacheFile {
-  updatedAt: string | null;
-  newsBySymbol: Record<string, CachedSymbolNews>;
-}
-
-export interface BatchJobStatus {
-  running: boolean;
-  done: number;
-  total: number;
-  currentBatch: number;
-  totalBatches: number;
-  updatedAt: string | null;
-  lastBatchAt: string | null;
-  nextBatchAt: string | null;
-  failed: string[];
-}
-
-export type NewsBatchStatus = BatchJobStatus;
-export type PriceBatchStatus = BatchJobStatus;
-
-interface PriceCacheFile {
-  updatedAt: string | null;
-  barsBySymbol: Record<string, CandleBar[]>;
-  quotesBySymbol: Record<string, CachedQuote>;
-}
-
-const HEADERS = {
-  'User-Agent':
-    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-  Accept: 'application/json, text/xml, application/xml, */*',
+export type {
+  BatchJobStatus,
+  CachedQuote,
+  CachedSymbolNews,
+  CandleBar,
+  NewsArticle,
+  NewsBatchStatus,
+  PriceBatchStatus,
 };
 
 const CACHE_DIR = path.resolve(process.cwd(), 'data');
 const CACHE_FILE = path.join(CACHE_DIR, 'prices-cache.json');
 const NEWS_CACHE_FILE = path.join(CACHE_DIR, 'news-cache.json');
 
-const PRICE_BATCH_SIZE = 10;
-const PRICE_BATCH_INTERVAL_MS = 60_000;
-const PRICE_ITEM_CONCURRENCY = 2;
-const PRICE_ITEM_DELAY_MS = 250;
-
-const NEWS_BATCH_SIZE = 10;
-const NEWS_BATCH_INTERVAL_MS = 60_000;
-const NEWS_ITEM_CONCURRENCY = 2;
-const NEWS_ITEM_DELAY_MS = 250;
-
-const INDEX_YAHOO_MAP: Record<string, string> = {
-  NIFTY50: '^NSEI',
-  NIFTY500: '^CRSLDX',
-  BANKNIFTY: '^NSEBANK',
-  FINNIFTY: 'NIFTY_FIN_SERVICE.NS',
-  MIDCPNIFTY: 'NIFTY_MID_SELECT.NS',
-  NIFTYMIDCAP150: 'NIFTYMIDCAP150.NS',
-  NIFTYSMLCAP250: 'NIFTYSMLCAP250.NS',
-  NIFTYIT: '^CNXIT',
-};
-
-const NSE_ALIAS_MAP: Record<string, string> = {
-  LTIM: 'LTM',
-  TATAMOTORS: 'TMPV',
-};
-
-const NIFTY500_TTL_MS = 60_000;
 let nifty500Cache: { fetchedAt: number; payload: any } | null = null;
 let priceCacheMemory: PriceCacheFile | null = null;
 let newsCacheMemory: NewsCacheFile | null = null;
 
-const DETAILS_TTL_MS = 10 * 60 * 1000;
 const detailsCache = new Map<string, { fetchedAt: number; payload: unknown }>();
-
-type TimeframeKey = '1m' | '5m' | '15m' | '1H' | 'D' | 'W';
-
-const TIMEFRAME_SPEC: Record<
-  TimeframeKey,
-  { interval: string; ranges: string[]; intraday: boolean; ttlMs: number }
-> = {
-  '1m': { interval: '1m', ranges: ['5d', '1d'], intraday: true, ttlMs: 45_000 },
-  '5m': { interval: '5m', ranges: ['1mo', '5d'], intraday: true, ttlMs: 60_000 },
-  '15m': { interval: '15m', ranges: ['60d', '1mo', '5d'], intraday: true, ttlMs: 60_000 },
-  '1H': { interval: '1h', ranges: ['6mo', '3mo', '1mo'], intraday: true, ttlMs: 120_000 },
-  D: { interval: '1d', ranges: ['1y', '6mo'], intraday: false, ttlMs: 300_000 },
-  W: { interval: '1wk', ranges: ['5y', '2y', '1y'], intraday: false, ttlMs: 600_000 },
-};
-
 const chartCache = new Map<string, { fetchedAt: number; ttlMs: number; payload: unknown }>();
 
-const MARKET_STATUS_TTL_MS = 45_000;
-const HOLIDAY_MASTER_TTL_MS = 6 * 60 * 60 * 1000;
-const NSE_COOKIE_TTL_MS = 12 * 60 * 1000;
-
-let nseCookieCache: { cookie: string; fetchedAt: number } | null = null;
-let marketStatusCache: { fetchedAt: number; payload: { capitalMarketStatus: string | null; tradeDate: string | null } } | null = null;
+const nseCookieStore = createMemoryNseCookieStore();
+let marketStatusCache: {
+  fetchedAt: number;
+  payload: { capitalMarketStatus: string | null; tradeDate: string | null };
+} | null = null;
 let holidayMasterCache: { fetchedAt: number; holidays: Record<string, string> } | null = null;
 
 const withPriceCacheLock = createAsyncLock();
 const withNewsCacheLock = createAsyncLock();
 
-const INITIAL_BATCH_STATUS: BatchJobStatus = {
-  running: false,
-  done: 0,
-  total: 0,
-  currentBatch: 0,
-  totalBatches: 0,
-  updatedAt: null,
-  lastBatchAt: null,
-  nextBatchAt: null,
-  failed: [],
-};
-
 interface BatchJobRunner<TBatchCtx> {
   getStatus: () => BatchJobStatus;
   cancel: () => void;
-  start: (symbols: string[], createContext: (batch: string[], signal: AbortSignal) => Promise<TBatchCtx>) => BatchJobStatus;
+  start: (
+    symbols: string[],
+    createContext: (batch: string[], signal: AbortSignal) => Promise<TBatchCtx>
+  ) => BatchJobStatus;
 }
 
 function createAsyncLock(): <T>(fn: () => Promise<T>) => Promise<T> {
@@ -317,190 +259,6 @@ function createBatchJobRunner<TBatchCtx>(options: {
   return { getStatus, cancel, start };
 }
 
-const MONTH_MAP: Record<string, string> = {
-  jan: '01',
-  feb: '02',
-  mar: '03',
-  apr: '04',
-  may: '05',
-  jun: '06',
-  jul: '07',
-  aug: '08',
-  sep: '09',
-  oct: '10',
-  nov: '11',
-  dec: '12',
-};
-
-function parseNseDateToIso(raw: unknown): string | null {
-  if (typeof raw !== 'string') return null;
-  const match = raw.trim().match(/^(\d{1,2})-([A-Za-z]{3})-(\d{4})/);
-  if (!match) return null;
-  const day = match[1].padStart(2, '0');
-  const mon = MONTH_MAP[match[2].toLowerCase()];
-  if (!mon) return null;
-  return `${match[3]}-${mon}-${day}`;
-}
-
-function isIndexSymbol(sym: string): boolean {
-  return sym in INDEX_YAHOO_MAP;
-}
-
-function toNseSymbol(sym: string): string {
-  return NSE_ALIAS_MAP[sym] ?? sym;
-}
-
-function toYahooSymbol(sym: string): string {
-  if (sym in INDEX_YAHOO_MAP) return INDEX_YAHOO_MAP[sym];
-  return `${toNseSymbol(sym)}.NS`;
-}
-
-function toIstDate(unixSeconds: number): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).formatToParts(new Date(unixSeconds * 1000));
-  const y = parts.find((p) => p.type === 'year')?.value ?? '1970';
-  const m = parts.find((p) => p.type === 'month')?.value ?? '01';
-  const d = parts.find((p) => p.type === 'day')?.value ?? '01';
-  return `${y}-${m}-${d}`;
-}
-
-function toIstDateTime(unixSeconds: number): string {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Kolkata',
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(new Date(unixSeconds * 1000));
-  const get = (type: string) => parts.find((p) => p.type === type)?.value ?? '00';
-  return `${get('year')}-${get('month')}-${get('day')} ${get('hour')}:${get('minute')}`;
-}
-
-function weekStartKey(dateStr: string): string {
-  const [y, m, d] = dateStr.slice(0, 10).split('-').map(Number);
-  if (!y || !m || !d) return dateStr;
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  const day = dt.getUTCDay();
-  const diffToMon = day === 0 ? -6 : 1 - day;
-  dt.setUTCDate(dt.getUTCDate() + diffToMon);
-  return dt.toISOString().slice(0, 10);
-}
-
-function aggregateDailyToWeekly(dailyBars: CandleBar[]): CandleBar[] {
-  const groups = new Map<string, CandleBar>();
-  for (const bar of dailyBars) {
-    const key = weekStartKey(bar.date);
-    const existing = groups.get(key);
-    if (!existing) {
-      groups.set(key, { ...bar });
-    } else {
-      existing.high = Math.max(existing.high, bar.high);
-      existing.low = Math.min(existing.low, bar.low);
-      existing.close = bar.close;
-      existing.volume += bar.volume;
-      existing.oi = bar.oi;
-    }
-  }
-  return Array.from(groups.values()).sort((a, b) => a.date.localeCompare(b.date));
-}
-
-function num(v: unknown): number | null {
-  if (v === null || v === undefined || v === '') return null;
-  const n = Number(String(v).replace(/,/g, ''));
-  return Number.isFinite(n) ? n : null;
-}
-
-async function fetchWithTimeout(
-  url: string,
-  timeoutMs = 15000,
-  extraHeaders?: Record<string, string>
-): Promise<Response> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    return await fetch(url, {
-      headers: extraHeaders ? { ...HEADERS, ...extraHeaders } : HEADERS,
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-async function getNseCookie(): Promise<string | null> {
-  if (nseCookieCache && Date.now() - nseCookieCache.fetchedAt < NSE_COOKIE_TTL_MS) {
-    return nseCookieCache.cookie;
-  }
-  try {
-    const res = await fetchWithTimeout('https://www.nseindia.com/', 8000);
-    const getSetCookie = (res.headers as unknown as { getSetCookie?: () => string[] }).getSetCookie;
-    const rawCookies = typeof getSetCookie === 'function' ? getSetCookie.call(res.headers) : [];
-    const fallbackHeader = res.headers.get('set-cookie');
-    const cookieParts = rawCookies.length > 0
-      ? rawCookies
-      : fallbackHeader
-        ? fallbackHeader.split(/,(?=[^;]+?=)/)
-        : [];
-    const cookie = cookieParts
-      .map((c) => c.split(';')[0]?.trim())
-      .filter(Boolean)
-      .join('; ');
-    if (cookie) {
-      nseCookieCache = { cookie, fetchedAt: Date.now() };
-      return cookie;
-    }
-  } catch {
-    // Ignore cookie warm failure
-  }
-  return null;
-}
-
-async function fetchNseJson(url: string, timeoutMs = 8000): Promise<any> {
-  const cookie = nseCookieCache && Date.now() - nseCookieCache.fetchedAt < NSE_COOKIE_TTL_MS
-    ? nseCookieCache.cookie
-    : null;
-  const res = await fetchWithTimeout(url, timeoutMs, cookie ? { Cookie: cookie } : undefined);
-  if (res.ok) {
-    return res.json();
-  }
-  if (res.status === 401 || res.status === 403) {
-    nseCookieCache = null;
-    const freshCookie = await getNseCookie();
-    if (freshCookie) {
-      const retry = await fetchWithTimeout(url, timeoutMs, {
-        Cookie: freshCookie,
-        Referer: 'https://www.nseindia.com/',
-      });
-      if (retry.ok) {
-        return retry.json();
-      }
-    }
-  }
-  throw new Error(`HTTP ${res.status} for ${url}`);
-}
-
-async function fetchJson(url: string, timeoutMs = 15000): Promise<any> {
-  const res = await fetchWithTimeout(url, timeoutMs);
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} for ${url}`);
-  }
-  return res.json();
-}
-
-async function fetchText(url: string, timeoutMs = 15000): Promise<string> {
-  const res = await fetchWithTimeout(url, timeoutMs);
-  if (!res.ok) {
-    throw new Error(`HTTP ${res.status} for ${url}`);
-  }
-  return res.text();
-}
-
 async function readPriceCache(): Promise<PriceCacheFile> {
   if (priceCacheMemory) {
     return priceCacheMemory;
@@ -644,204 +402,6 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
   res.end(JSON.stringify(data));
 }
 
-async function fetchYahooChart(
-  yahooSym: string,
-  range = '1y',
-  interval = '1d',
-  intraday = false
-): Promise<{ bars: CandleBar[]; meta: any }> {
-  const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooSym)}?interval=${encodeURIComponent(interval)}&range=${encodeURIComponent(range)}&includePrePost=false`;
-  let res = await fetchWithTimeout(url, 18000);
-  if (res.status === 429) {
-    await new Promise((r) => setTimeout(r, 4000));
-    res = await fetchWithTimeout(url, 18000);
-  }
-  if (!res.ok) {
-    throw new Error(`Yahoo chart ${yahooSym} (${interval}) failed: HTTP ${res.status}`);
-  }
-  const json: any = await res.json();
-  const result = json?.chart?.result?.[0];
-  if (!result) throw new Error(`No chart result for ${yahooSym} (${interval})`);
-
-  const meta = result.meta ?? {};
-  const timestamps: number[] = result.timestamp ?? [];
-  const quote = result.indicators?.quote?.[0] ?? {};
-  const opens: Array<number | null> = quote.open ?? [];
-  const highs: Array<number | null> = quote.high ?? [];
-  const lows: Array<number | null> = quote.low ?? [];
-  const closes: Array<number | null> = quote.close ?? [];
-  const volumes: Array<number | null> = quote.volume ?? [];
-
-  const byDate = new Map<string, CandleBar>();
-  for (let i = 0; i < timestamps.length; i++) {
-    const o = opens[i];
-    const h = highs[i];
-    const l = lows[i];
-    const c = closes[i];
-    if (o == null || h == null || l == null || c == null) continue;
-    if (!Number.isFinite(o) || !Number.isFinite(h) || !Number.isFinite(l) || !Number.isFinite(c) || c <= 0) {
-      continue;
-    }
-    const date = intraday ? toIstDateTime(timestamps[i]) : toIstDate(timestamps[i]);
-    byDate.set(date, {
-      date,
-      open: Number(o.toFixed(2)),
-      high: Number(h.toFixed(2)),
-      low: Number(l.toFixed(2)),
-      close: Number(c.toFixed(2)),
-      volume: Math.round(volumes[i] ?? 0),
-      oi: 0,
-    });
-  }
-
-  const bars = Array.from(byDate.values()).sort((a, b) => a.date.localeCompare(b.date));
-  return { bars, meta };
-}
-
-async function fetchYahooChartForSymbol(
-  symbol: string,
-  range = '1y',
-  interval = '1d',
-  intraday = false
-): Promise<{ bars: CandleBar[]; meta: any; yahooSym: string }> {
-  const primarySym = toYahooSymbol(symbol);
-  try {
-    const res = await fetchYahooChart(primarySym, range, interval, intraday);
-    if (res.bars.length > 0 || isIndexSymbol(symbol)) {
-      return { ...res, yahooSym: primarySym };
-    }
-  } catch (err) {
-    if (isIndexSymbol(symbol)) throw err;
-  }
-  const bseSym = `${toNseSymbol(symbol)}.BO`;
-  const bseRes = await fetchYahooChart(bseSym, range, interval, intraday);
-  return { ...bseRes, yahooSym: bseSym };
-}
-
-async function fetchNseNifty500Index(): Promise<{
-  indexQuote: CachedQuote | null;
-  constituents: Array<{
-    symbol: string;
-    companyName: string | null;
-    industry: string | null;
-    price: number;
-    prevClose: number;
-    changePct: number;
-    open: number | null;
-    dayHigh: number | null;
-    dayLow: number | null;
-    volume: number | null;
-    yearHigh: number | null;
-    yearLow: number | null;
-  }>;
-  quotesBySymbol: Record<string, CachedQuote>;
-}> {
-  const json = await fetchNseJson(
-    'https://www.nseindia.com/api/equity-stockIndices?index=NIFTY%20500',
-    12000
-  );
-  const rows: any[] = Array.isArray(json?.data) ? json.data : [];
-  let indexQuote: CachedQuote | null = null;
-  const constituents: Array<{
-    symbol: string;
-    companyName: string | null;
-    industry: string | null;
-    price: number;
-    prevClose: number;
-    changePct: number;
-    open: number | null;
-    dayHigh: number | null;
-    dayLow: number | null;
-    volume: number | null;
-    yearHigh: number | null;
-    yearLow: number | null;
-  }> = [];
-  const quotesBySymbol: Record<string, CachedQuote> = {};
-
-  for (const row of rows) {
-    const rawSym = typeof row?.symbol === 'string' ? row.symbol.trim().toUpperCase() : '';
-    if (!rawSym) continue;
-    const price = num(row?.lastPrice);
-    if (price === null || price <= 0) continue;
-    const prevClose = num(row?.previousClose) ?? price;
-    const changePct =
-      num(row?.pChange) ?? (prevClose ? ((price - prevClose) / prevClose) * 100 : 0);
-    const quote: CachedQuote = {
-      price: Number(price.toFixed(2)),
-      prevClose: Number(prevClose.toFixed(2)),
-      changePct: Number(changePct.toFixed(2)),
-    };
-
-    if (rawSym === 'NIFTY 500') {
-      indexQuote = quote;
-      quotesBySymbol.NIFTY500 = quote;
-      continue;
-    }
-
-    quotesBySymbol[rawSym] = quote;
-    const meta = row?.meta ?? {};
-    constituents.push({
-      symbol: rawSym,
-      companyName: typeof meta?.companyName === 'string' ? meta.companyName.trim() : null,
-      industry: typeof meta?.industry === 'string' ? meta.industry.trim() : null,
-      price: quote.price,
-      prevClose: quote.prevClose,
-      changePct: quote.changePct,
-      open: num(row?.open),
-      dayHigh: num(row?.dayHigh),
-      dayLow: num(row?.dayLow),
-      volume: num(row?.totalTradedVolume),
-      yearHigh: num(row?.yearHigh),
-      yearLow: num(row?.yearLow),
-    });
-  }
-
-  return { indexQuote, constituents, quotesBySymbol };
-}
-
-async function fetchYahooSparkQuotes(symbols: string[]): Promise<Record<string, CachedQuote>> {
-  const quotes: Record<string, CachedQuote> = {};
-  const yahooToApp = new Map<string, string[]>();
-  for (const sym of symbols) {
-    const y = toYahooSymbol(sym);
-    const list = yahooToApp.get(y) ?? [];
-    list.push(sym);
-    yahooToApp.set(y, list);
-  }
-  const uniqueYahoo = Array.from(yahooToApp.keys());
-
-  for (let i = 0; i < uniqueYahoo.length; i += 20) {
-    const batch = uniqueYahoo.slice(i, i + 20);
-    const url = `https://query2.finance.yahoo.com/v7/finance/spark?symbols=${batch.map(encodeURIComponent).join(',')}&range=5d&interval=1d`;
-    try {
-      const json = await fetchJson(url, 15000);
-      const results = json?.spark?.result ?? [];
-      for (const item of results) {
-        const meta = item?.response?.[0]?.meta;
-        const price = num(meta?.regularMarketPrice);
-        if (price == null) continue;
-        const closes: Array<number | null> = item?.response?.[0]?.indicators?.quote?.[0]?.close ?? [];
-        const validCloses = closes.filter((x): x is number => x != null && Number.isFinite(x));
-        const prevFromSeries = validCloses.length >= 2 ? validCloses[validCloses.length - 2] : null;
-        const prevClose = prevFromSeries ?? num(meta?.chartPreviousClose) ?? price;
-        const changePct =
-          num(meta?.regularMarketChangePercent) ??
-          (prevClose ? ((price - prevClose) / prevClose) * 100 : 0);
-        for (const appSym of yahooToApp.get(item.symbol) ?? []) {
-          quotes[appSym] = {
-            price: Number(price.toFixed(2)),
-            prevClose: Number(prevClose.toFixed(2)),
-            changePct: Number(changePct.toFixed(2)),
-          };
-        }
-      }
-    } catch {
-      // Individual chart phase will still fill bars and quotes
-    }
-  }
-  return quotes;
-}
-
 interface PriceBatchContext {
   barsBySymbol: Record<string, CandleBar[]>;
   quotesBySymbol: Record<string, CachedQuote>;
@@ -905,6 +465,44 @@ function startPriceBatchJob(symbols: string[], symbolNames: Record<string, strin
   });
 }
 
+interface NewsBatchContext {
+  entries: Record<string, CachedSymbolNews>;
+  symbolNames: Record<string, string>;
+}
+
+const newsBatchRunner = createBatchJobRunner<NewsBatchContext>({
+  batchSize: NEWS_BATCH_SIZE,
+  batchIntervalMs: NEWS_BATCH_INTERVAL_MS,
+  itemConcurrency: NEWS_ITEM_CONCURRENCY,
+  itemDelayMs: NEWS_ITEM_DELAY_MS,
+  processItem: async (sym, ctx, signal) => {
+    const { newsQuery } = buildNewsQuery(sym, ctx.symbolNames[sym]);
+    const items = await fetchGoogleNews(newsQuery);
+    if (signal.aborted) return false;
+    ctx.entries[sym] = {
+      updatedAt: new Date().toISOString(),
+      query: newsQuery,
+      items,
+    };
+    return true;
+  },
+  commitBatch: async (ctx, completedAt) => {
+    const updatedSyms = Object.keys(ctx.entries);
+    if (updatedSyms.length > 0) {
+      await mergeNewsCacheEntries(ctx.entries, completedAt);
+      invalidateDetailsCacheForSymbols(updatedSyms);
+    }
+    return updatedSyms;
+  },
+});
+
+function startNewsBatchJob(symbols: string[], symbolNames: Record<string, string>): NewsBatchStatus {
+  return newsBatchRunner.start(symbols, async () => ({
+    entries: {},
+    symbolNames,
+  }));
+}
+
 async function handleUpdateAll(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const body = await readJsonBody(req);
   const rawSymbols: string[] = Array.isArray(body?.symbols)
@@ -964,7 +562,7 @@ async function handleRefreshQuotes(req: IncomingMessage, res: ServerResponse): P
 
   if (!indexName || indexName === 'NIFTY 500' || requested.length === 0 || requested.length > 50) {
     try {
-      const nseData = await fetchNseNifty500Index();
+      const nseData = await fetchNseNifty500Index(nseCookieStore);
       if (Object.keys(nseData.quotesBySymbol).length > 0) {
         usedNse = true;
         if (requested.length === 0) {
@@ -1027,7 +625,7 @@ async function handleGetNifty500(req: IncomingMessage, res: ServerResponse): Pro
   }
 
   try {
-    const nseData = await fetchNseNifty500Index();
+    const nseData = await fetchNseNifty500Index(nseCookieStore);
     const nowIso = new Date().toISOString();
     if (Object.keys(nseData.quotesBySymbol).length > 0) {
       await mergePriceCacheEntries({}, nseData.quotesBySymbol, nowIso);
@@ -1071,201 +669,6 @@ async function handleGetNifty500(req: IncomingMessage, res: ServerResponse): Pro
   }
 }
 
-function decodeXmlEntities(text: string): string {
-  return text
-    .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1')
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g, '<')
-    .replace(/&gt;/g, '>')
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
-function extractTag(block: string, tag: string): string {
-  const match = block.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)</${tag}>`, 'i'));
-  return match ? decodeXmlEntities(match[1]) : '';
-}
-
-function buildNewsQuery(symbol: string, companyName?: string): { cleanSearchName: string; newsQuery: string } {
-  const isIndex = isIndexSymbol(symbol);
-  const nseSym = toNseSymbol(symbol);
-  const cleanSearchName = (companyName || symbol)
-    .replace(/\b(Limited|Ltd\.?|Index)\b/gi, '')
-    .trim();
-  const newsQuery = isIndex
-    ? `${cleanSearchName} NSE market`
-    : `${cleanSearchName} ${nseSym} stock`;
-  return { cleanSearchName, newsQuery };
-}
-
-async function fetchGoogleNews(query: string): Promise<NewsArticle[]> {
-  const url = `https://news.google.com/rss/search?q=${encodeURIComponent(`${query} when:14d`)}&hl=en-IN&gl=IN&ceid=IN:en`;
-  const xml = await fetchText(url, 15000);
-  const items: Array<NewsArticle & { ts: number }> = [];
-  const itemMatches = xml.matchAll(/<item>([\s\S]*?)<\/item>/gi);
-  for (const m of itemMatches) {
-    const block = m[1];
-    const rawTitle = extractTag(block, 'title');
-    const link = extractTag(block, 'link');
-    const pubDate = extractTag(block, 'pubDate');
-    let source = extractTag(block, 'source');
-    let title = rawTitle;
-    if (!source && rawTitle.includes(' - ')) {
-      const idx = rawTitle.lastIndexOf(' - ');
-      title = rawTitle.slice(0, idx).trim();
-      source = rawTitle.slice(idx + 3).trim();
-    } else if (source && rawTitle.endsWith(` - ${source}`)) {
-      title = rawTitle.slice(0, rawTitle.length - source.length - 3).trim();
-    }
-    if (!title || !link) continue;
-    const ts = Date.parse(pubDate) || 0;
-    items.push({ title, link, pubDate, source: source || 'Google News', ts });
-  }
-  return items
-    .sort((a, b) => b.ts - a.ts)
-    .slice(0, 20)
-    .map(({ ts: _ts, ...rest }) => rest);
-}
-
-interface NewsBatchContext {
-  entries: Record<string, CachedSymbolNews>;
-  symbolNames: Record<string, string>;
-}
-
-const newsBatchRunner = createBatchJobRunner<NewsBatchContext>({
-  batchSize: NEWS_BATCH_SIZE,
-  batchIntervalMs: NEWS_BATCH_INTERVAL_MS,
-  itemConcurrency: NEWS_ITEM_CONCURRENCY,
-  itemDelayMs: NEWS_ITEM_DELAY_MS,
-  processItem: async (sym, ctx, signal) => {
-    const { newsQuery } = buildNewsQuery(sym, ctx.symbolNames[sym]);
-    const items = await fetchGoogleNews(newsQuery);
-    if (signal.aborted) return false;
-    ctx.entries[sym] = {
-      updatedAt: new Date().toISOString(),
-      query: newsQuery,
-      items,
-    };
-    return true;
-  },
-  commitBatch: async (ctx, completedAt) => {
-    const updatedSyms = Object.keys(ctx.entries);
-    if (updatedSyms.length > 0) {
-      await mergeNewsCacheEntries(ctx.entries, completedAt);
-      invalidateDetailsCacheForSymbols(updatedSyms);
-    }
-    return updatedSyms;
-  },
-});
-
-function startNewsBatchJob(symbols: string[], symbolNames: Record<string, string>): NewsBatchStatus {
-  return newsBatchRunner.start(symbols, async () => ({
-    entries: {},
-    symbolNames,
-  }));
-}
-
-async function fetchWikipediaSummary(searchQuery: string): Promise<{
-  title: string;
-  extract: string;
-  url: string;
-} | null> {
-  const searchUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=3&srsearch=${encodeURIComponent(searchQuery)}`;
-  const searchJson = await fetchJson(searchUrl, 12000);
-  const hits: Array<{ title: string }> = searchJson?.query?.search ?? [];
-  for (const hit of hits) {
-    const title = hit.title;
-    if (!title) continue;
-    try {
-      const summaryUrl = `https://en.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(title.replace(/ /g, '_'))}`;
-      const p = await fetchJson(summaryUrl, 12000);
-      if (p?.type === 'disambiguation') continue;
-      if (p?.extract) {
-        return {
-          title: p.title ?? title,
-          extract: String(p.extract),
-          url: p?.content_urls?.desktop?.page ?? `https://en.wikipedia.org/wiki/${encodeURIComponent(title.replace(/ /g, '_'))}`,
-        };
-      }
-    } catch {
-      // try next search hit
-    }
-  }
-  return null;
-}
-
-async function fetchNseQuarters(nseSym: string) {
-  const url = `https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi?functionName=getIntegratedFilingData&symbol=${encodeURIComponent(nseSym)}`;
-  const rows = await fetchNseJson(url, 15000);
-  if (!Array.isArray(rows)) return [];
-  const byQuarter = new Map<string, {
-    quarterEnded: string;
-    consolidated: string;
-    incomeCr: number | null;
-    pbtCr: number | null;
-    netProfitCr: number | null;
-    eps: number | null;
-    ts: number;
-  }>();
-
-  for (const r of rows) {
-    const q = r?.gfrQuaterEnded;
-    if (!q) continue;
-    const ts = Date.parse(q);
-    if (!Number.isFinite(ts)) continue;
-    const kind = String(r?.gfrConsolidated ?? '');
-    const netProfit = num(r?.gfrNetProLoss);
-    const prev = byQuarter.get(q);
-    if (!prev || (kind === 'Consolidated' && prev.consolidated !== 'Consolidated' && netProfit !== null)) {
-      const inc = num(r?.gfrTotalIncome);
-      const pbt = num(r?.gfrProBefTax);
-      byQuarter.set(q, {
-        quarterEnded: q,
-        consolidated: kind || 'Standalone',
-        incomeCr: inc !== null ? Number((inc / 100).toFixed(2)) : null,
-        pbtCr: pbt !== null ? Number((pbt / 100).toFixed(2)) : null,
-        netProfitCr: netProfit !== null ? Number((netProfit / 100).toFixed(2)) : null,
-        eps: num(r?.gfrErnPerShare),
-        ts,
-      });
-    }
-  }
-
-  return Array.from(byQuarter.values())
-    .sort((a, b) => a.ts - b.ts)
-    .slice(-8)
-    .reverse()
-    .map(({ ts: _ts, ...rest }) => rest);
-}
-
-async function fetchNseRatios(nseSym: string) {
-  const url = `https://www.nseindia.com/api/results-comparision?symbol=${encodeURIComponent(nseSym)}`;
-  const d = await fetchNseJson(url, 15000);
-  const row = d?.resCmpData?.[0];
-  if (!row) return null;
-  return {
-    debtToEquity: num(row.re_debt_eqt_rat),
-    interestCoverage: num(row.re_int_ser_cov),
-    asOf: row.re_to_dt ?? null,
-  };
-}
-
-async function fetchNseAnnouncements(nseSym: string) {
-  const url = `https://www.nseindia.com/api/corporate-announcements?index=equities&symbol=${encodeURIComponent(nseSym)}`;
-  const rows = await fetchNseJson(url, 15000);
-  if (!Array.isArray(rows)) return [];
-  return rows.slice(0, 20).map((r: any) => ({
-    date: String(r?.an_dt ?? r?.exchdisstime ?? ''),
-    subject: String(r?.desc ?? 'Corporate Announcement'),
-    details: String(r?.attchmntText ?? ''),
-    summary: r?.voiceSummary ? String(r.voiceSummary) : null,
-    attachmentUrl: r?.attchmntFile ? String(r.attchmntFile) : null,
-    fileSize: r?.attFileSize ? String(r.attFileSize) : null,
-  }));
-}
-
 async function handleStockDetails(req: IncomingMessage, res: ServerResponse): Promise<void> {
   const reqUrl = new URL(req.url ?? '/', 'http://localhost');
   const symbol = (reqUrl.searchParams.get('symbol') ?? '').trim().toUpperCase();
@@ -1293,23 +696,20 @@ async function handleStockDetails(req: IncomingMessage, res: ServerResponse): Pr
       ? Promise.resolve(null)
       : fetchNseJson(
           `https://www.nseindia.com/api/NextApi/apiClient/GetQuoteApi?functionName=getSymbolData&marketType=N&series=EQ&symbol=${encodeURIComponent(nseSym)}`,
-          15000
+          15000,
+          nseCookieStore
         ),
     fetchYahooChartForSymbol(symbol, '1y'),
-    isIndex ? Promise.resolve([]) : fetchNseQuarters(nseSym),
-    isIndex ? Promise.resolve(null) : fetchNseRatios(nseSym),
-    isIndex ? Promise.resolve([]) : fetchNseAnnouncements(nseSym),
+    isIndex ? Promise.resolve([]) : fetchNseQuarters(nseSym, nseCookieStore),
+    isIndex ? Promise.resolve(null) : fetchNseRatios(nseSym, nseCookieStore),
+    isIndex ? Promise.resolve([]) : fetchNseAnnouncements(nseSym, nseCookieStore),
   ]);
 
   const eq = nseQuoteRes.status === 'fulfilled' ? nseQuoteRes.value?.equityResponse?.[0] : null;
-  const metaData = eq?.metaData ?? null;
-  const tradeInfo = eq?.tradeInfo ?? null;
-  const priceInfo = eq?.priceInfo ?? null;
-  const secInfo = eq?.secInfo ?? null;
   const yahooMeta = yahooRes.status === 'fulfilled' ? yahooRes.value?.meta : null;
 
   const resolvedCompanyName =
-    metaData?.companyName ??
+    eq?.metaData?.companyName ??
     yahooMeta?.longName ??
     yahooMeta?.shortName ??
     (companyNameParam || symbol);
@@ -1343,69 +743,21 @@ async function handleStockDetails(req: IncomingMessage, res: ServerResponse): Pr
     );
   }
 
-  const yahooPrice = num(yahooMeta?.regularMarketPrice);
-  const yahooPrev = num(yahooMeta?.chartPreviousClose);
-  const lastPrice = num(tradeInfo?.lastPrice) ?? num(metaData?.closePrice) ?? yahooPrice;
-  const previousClose = num(metaData?.previousClose) ?? yahooPrev;
-  const change =
-    num(metaData?.change) ??
-    (lastPrice !== null && previousClose !== null ? Number((lastPrice - previousClose).toFixed(2)) : null);
-  const changePct =
-    num(metaData?.pChange) ??
-    (lastPrice !== null && previousClose ? Number((((lastPrice - previousClose) / previousClose) * 100).toFixed(2)) : null);
-
-  const payload = {
+  const payload = buildStockDetailsPayload({
     symbol,
-    resolvedSymbol: nseSym,
-    yahooSymbol: yahooSym,
+    nseSym,
+    yahooSym,
     isIndex,
-    fetchedAt: new Date().toISOString(),
-    quote: {
-      companyName: resolvedCompanyName,
-      isin: metaData?.isinCode ?? null,
-      series: metaData?.series ?? null,
-      status: secInfo?.secStatus ?? metaData?.symbolStatus ?? null,
-      listingDate: secInfo?.listingDate ?? null,
-      lastUpdateTime: eq?.lastUpdateTime ?? null,
-      lastPrice,
-      previousClose,
-      open: num(metaData?.open),
-      dayHigh: num(metaData?.dayHigh) ?? num(yahooMeta?.regularMarketDayHigh),
-      dayLow: num(metaData?.dayLow) ?? num(yahooMeta?.regularMarketDayLow),
-      vwap: num(metaData?.averagePrice),
-      change,
-      changePct,
-      yearHigh: num(priceInfo?.yearHigh) ?? num(yahooMeta?.fiftyTwoWeekHigh),
-      yearHighDate: priceInfo?.yearHightDt ?? null,
-      yearLow: num(priceInfo?.yearLow) ?? num(yahooMeta?.fiftyTwoWeekLow),
-      yearLowDate: priceInfo?.yearLowDt ?? null,
-      priceBand: priceInfo?.priceBand ?? null,
-      tickSize: num(priceInfo?.tickSize),
-      volume: num(tradeInfo?.totalTradedVolume) ?? num(yahooMeta?.regularMarketVolume),
-      tradedValue: num(tradeInfo?.totalTradedValue),
-      deliveryQuantity: num(tradeInfo?.deliveryquantity),
-      deliveryPct: num(tradeInfo?.deliveryToTradedQuantity),
-      totalMarketCap: num(tradeInfo?.totalMarketCap),
-      freeFloatMarketCap: num(tradeInfo?.ffmc),
-      faceValue: num(tradeInfo?.faceValue),
-      applicableMargin: num(tradeInfo?.applicableMargin),
-      dailyVolatility: num(priceInfo?.cmDailyVolatility),
-      annualVolatility: num(priceInfo?.cmAnnualVolatility),
-      symbolPe: num(secInfo?.pdSymbolPe),
-      sectorPe: num(secInfo?.pdSectorPe),
-      macro: secInfo?.macro ?? null,
-      sector: secInfo?.sector ?? null,
-      industry: secInfo?.industryInfo ?? null,
-      basicIndustry: secInfo?.basicIndustry ?? null,
-      indexList: Array.isArray(secInfo?.indexList) ? secInfo.indexList : [],
-    },
+    resolvedCompanyName,
+    eq,
+    yahooMeta,
     ratios: ratiosRes.status === 'fulfilled' ? ratiosRes.value : null,
     quarters: quartersRes.status === 'fulfilled' ? quartersRes.value : [],
     announcements: annRes.status === 'fulfilled' ? annRes.value : [],
     news: resolvedNews,
     newsUpdatedAt,
     wiki: wikiRes.status === 'fulfilled' ? wikiRes.value : null,
-  };
+  });
 
   detailsCache.set(cacheKey, { fetchedAt: Date.now(), payload });
   sendJson(res, 200, payload);
@@ -1473,7 +825,6 @@ async function handleChartTimeframe(req: IncomingMessage, res: ServerResponse): 
     }
   }
 
-  // Fallback to cached daily bars for D and aggregated W when Yahoo is unreachable
   if (tfParam === 'D' || tfParam === 'W') {
     const priceCache = await readPriceCache();
     const cachedDaily = priceCache.barsBySymbol[symbol];
@@ -1518,8 +869,12 @@ async function handleIndianMarketStatus(req: IncomingMessage, res: ServerRespons
       : null;
 
   const [statusRes, holidayRes] = await Promise.allSettled([
-    statusPayload ? Promise.resolve(null) : fetchNseJson('https://www.nseindia.com/api/marketStatus', 6000),
-    holidaysPayload ? Promise.resolve(null) : fetchNseJson('https://www.nseindia.com/api/holiday-master?type=trading', 6000),
+    statusPayload
+      ? Promise.resolve(null)
+      : fetchNseJson('https://www.nseindia.com/api/marketStatus', 6000, nseCookieStore),
+    holidaysPayload
+      ? Promise.resolve(null)
+      : fetchNseJson('https://www.nseindia.com/api/holiday-master?type=trading', 6000, nseCookieStore),
   ]);
 
   let source: 'nse' | 'fallback' = 'fallback';

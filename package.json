@@ -10,7 +10,11 @@
     "watch": "ng build --watch --configuration development",
     "test": "vitest run",
     "typecheck:server": "tsc --noEmit -p tsconfig.server.json",
-    "preview": "tsx server/index.ts --serve-dist"
+    "typecheck:worker": "tsc --noEmit -p tsconfig.worker.json",
+    "preview": "tsx server/index.ts --serve-dist",
+    "cf:dev": "npm run build && wrangler dev",
+    "cf:deploy": "npm run build && wrangler deploy",
+    "cf:seed": "node scripts/seed-cloudflare.mjs"
   },
   "dependencies": {
     "@angular/common": "^22.3.3",
@@ -26,11 +30,13 @@
     "@angular/build": "^22.3.1",
     "@angular/cli": "^22.3.1",
     "@angular/compiler-cli": "^22.3.3",
+    "@cloudflare/workers-types": "^5.20261217.1",
     "@types/node": "^22.10.0",
     "concurrently": "^10.1.0",
     "jsdom": "^26.1.0",
     "tsx": "^4.23.16",
     "typescript": "^6.0.0",
-    "vitest": "^4.0.8"
+    "vitest": "^4.0.8",
+    "wrangler": "^4.176.0"
   }
 }
