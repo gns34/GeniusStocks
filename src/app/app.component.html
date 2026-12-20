@@ -1,0 +1,633 @@
+<div
+  class="ks-shell"
+  [style.--border-color]="isLight() ? '#E0E3EB' : '#2A2E39'"
+  [style.--btn-bg]="skin().buttonsBackground"
+  [style.--btn-fg]="skin().buttonsForeground"
+  [style.--modal-bg]="skin().toolbarColor"
+  [style.background]="skin().toolbarColor"
+  [style.color]="skin().buttonsForeground"
+  (click)="closeMenuIfOpen()"
+>
+  <!-- 1. Top Menu Bar -->
+  <nav class="ks-menubar" [style.background]="skin().toolbarColor">
+    <span class="ks-brand-mini">GeniusStocks</span>
+
+    <div class="ks-menu-group" (click)="$event.stopPropagation()">
+      <button
+        class="ks-menu-item"
+        [class.active]="openMenu() === 'datatype'"
+        (click)="toggleMenu('datatype')"
+      >
+        Data Type
+      </button>
+      @if (openMenu() === 'datatype') {
+        <div class="ks-dropdown" [style.background]="skin().toolbarColor">
+          <button class="ks-dropdown-item" (click)="setDataType('Intraday')">
+            Lower TimeFrame {{ activeSheet().chartSettings.dataType === 'Intraday' ? '✓' : '' }}
+          </button>
+          <button class="ks-dropdown-item" (click)="setDataType('EOD')">
+            End of Day {{ activeSheet().chartSettings.dataType === 'EOD' ? '✓' : '' }}
+          </button>
+        </div>
+      }
+    </div>
+
+    <div class="ks-menu-group ks-update-group" (click)="$event.stopPropagation()">
+      <button
+        class="ks-menu-item"
+        [class.active]="store.updateStatus().running || store.quoteRefreshing()"
+        [disabled]="store.updateStatus().running"
+        title="Fetch latest stock prices (10/min) and background news (10/min) batch by batch for all symbols"
+        (click)="handleUpdateData('all')"
+      >
+        {{ updateButtonLabel() }}
+      </button>
+      <button
+        class="ks-menu-item ks-menu-caret"
+        [class.active]="openMenu() === 'updatedata'"
+        aria-label="Update Data options"
+        (click)="toggleMenu('updatedata')"
+      >
+        ▾
+      </button>
+      @if (openMenu() === 'updatedata') {
+        <div class="ks-dropdown" [style.background]="skin().toolbarColor">
+          <button
+            class="ks-dropdown-item"
+            [disabled]="store.quoteRefreshing()"
+            (click)="handleRefreshAllQuotes()"
+          >
+            {{ store.quoteRefreshing() ? 'Refreshing Quotes...' : 'Refresh All Quotes Now (Fast)' }}
+          </button>
+          <button
+            class="ks-dropdown-item"
+            [disabled]="store.updateStatus().running"
+            (click)="handleUpdateData('watchlist')"
+          >
+            Update Watchlist: {{ store.watchlist() }} (10/min)
+          </button>
+          <button
+            class="ks-dropdown-item"
+            [disabled]="store.updateStatus().running"
+            (click)="handleUpdateData('missing')"
+          >
+            Update Missing Symbols Only (10/min)
+          </button>
+          <button
+            class="ks-dropdown-item"
+            [disabled]="store.updateStatus().running"
+            (click)="handleUpdateData('all')"
+          >
+            Update All Stock Prices &amp; News (10/min)
+          </button>
+          @if (store.updateStatus().running || store.newsStatus()?.running) {
+            <button class="ks-dropdown-item" (click)="handleCancelUpdate()">
+              Cancel Running Update
+            </button>
+          }
+          <button class="ks-dropdown-item" (click)="openDataImportFromMenu()">
+            EOD Data Update / Import CSV
+          </button>
+          <button class="ks-dropdown-item" (click)="openAnalyticsFromMenu()">
+            Gann Pivots &amp; Range Analysis
+          </button>
+          <button class="ks-dropdown-item" (click)="refreshWatchlistsFromMenu()">
+            Refresh WatchLists
+          </button>
+        </div>
+      }
+    </div>
+
+    <div class="ks-menu-group" (click)="$event.stopPropagation()">
+      <button
+        class="ks-menu-item"
+        [class.active]="openMenu() === 'pattern'"
+        (click)="toggleMenu('pattern')"
+      >
+        Scan Chart Pattern
+      </button>
+      @if (openMenu() === 'pattern') {
+        <div class="ks-dropdown" [style.background]="skin().toolbarColor">
+          @for (sc of chartPatternScans; track sc) {
+            <button class="ks-dropdown-item" (click)="openScanner('pattern', sc)">
+              {{ sc }}
+            </button>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="ks-menu-group" (click)="$event.stopPropagation()">
+      <button
+        class="ks-menu-item"
+        [class.active]="openMenu() === 'analysis'"
+        (click)="toggleMenu('analysis')"
+      >
+        Analysis Search
+      </button>
+      @if (openMenu() === 'analysis') {
+        <div class="ks-dropdown" [style.background]="skin().toolbarColor">
+          @for (sc of analysisSearchScans; track sc) {
+            <button class="ks-dropdown-item" (click)="openScanner('analysis', sc)">
+              {{ sc }}
+            </button>
+          }
+        </div>
+      }
+    </div>
+
+    <div class="ks-menu-group" (click)="$event.stopPropagation()">
+      <button
+        class="ks-menu-item"
+        [class.active]="openMenu() === 'ma'"
+        (click)="toggleMenu('ma')"
+      >
+        MA Analysis
+      </button>
+      @if (openMenu() === 'ma') {
+        <div class="ks-dropdown" [style.background]="skin().toolbarColor">
+          @for (m of maAnalysisItems; track m) {
+            <button class="ks-dropdown-item" (click)="openScanner('analysis', 'MA Analysis')">
+              {{ m }}
+            </button>
+          }
+        </div>
+      }
+    </div>
+
+    <button class="ks-menu-item" (click)="openScanner('custom')">
+      Custom Query
+    </button>
+
+    <button
+      class="ks-menu-item"
+      [class.active]="store.mainView() === 'news'"
+      title="View stock details, financials, announcements, and news for the selected symbol"
+      (click)="toggleNewsView()"
+    >
+      News
+    </button>
+
+    <div class="ks-menu-group" (click)="$event.stopPropagation()">
+      <button
+        class="ks-menu-item"
+        [class.active]="openMenu() === 'settings'"
+        (click)="toggleMenu('settings')"
+      >
+        Settings
+      </button>
+      @if (openMenu() === 'settings') {
+        <div class="ks-dropdown" [style.background]="skin().toolbarColor">
+          <button class="ks-dropdown-item" (click)="openChartSettingsFromMenu()">
+            Set Max Number of Candles
+          </button>
+          <button class="ks-dropdown-item" (click)="openSkinModalFromMenu()">
+            Change Skin (Theme &amp; Colors)
+          </button>
+          <button class="ks-dropdown-item" (click)="toggleCrosshairFromMenu()">
+            Cross Hair: {{ activeSheet().chartSettings.showCrosshair ? 'ON' : 'OFF' }}
+          </button>
+          <button class="ks-dropdown-item" (click)="toggleThemeFromMenu()">
+            Switch Theme ({{ isLight() ? 'Dark' : 'Light' }})
+          </button>
+          <div class="ks-dropdown-divider"></div>
+          <div class="ks-dropdown-label">Theme Styles</div>
+          <div class="ks-dropdown-themes">
+            @for (preset of themePresets; track preset.id) {
+              <button
+                class="ks-dropdown-item ks-theme-item"
+                [class.active]="skin().preset === preset.id"
+                [title]="preset.description"
+                (click)="applyThemePreset(preset)"
+              >
+                <span class="ks-theme-swatch">
+                  <span [style.background]="preset.skin.chartBackground"></span>
+                  <span [style.background]="preset.skin.upCandle"></span>
+                  <span [style.background]="preset.skin.downCandle"></span>
+                </span>
+                <span>{{ preset.name }}</span>
+                <span class="ks-theme-check">{{ skin().preset === preset.id ? '✓' : '' }}</span>
+              </button>
+            }
+          </div>
+        </div>
+      }
+    </div>
+
+    @if (showUpdateStatusBadge()) {
+      <span
+        class="ks-update-status"
+        [class.error]="!!store.updateStatus().error"
+        [title]="updateStatusTooltip()"
+      >
+        {{ updateStatusBadgeText() }}
+      </span>
+    }
+
+    <app-market-clock />
+  </nav>
+
+  <!-- 2. Top Toolbar -->
+  <header class="ks-topbar" [style.background]="skin().toolbarColor">
+    <div class="ks-search-inline">
+      <app-icon name="search" [size]="14" />
+      <input
+        #searchInputEl
+        type="text"
+        placeholder="Symbol"
+        [value]="search()"
+        (input)="onSearchInput($event)"
+        (keydown)="handleSearchKeyDown($event)"
+      />
+    </div>
+    <div class="ks-sep"></div>
+    <div class="ks-tf-group" role="group" aria-label="Timeframe">
+      @for (tf of timeframes; track tf.value) {
+        <button
+          class="ks-tf-btn"
+          [class.active]="activeSheet().chartSettings.timeframe === tf.value"
+          [title]="tf.title"
+          [attr.aria-pressed]="activeSheet().chartSettings.timeframe === tf.value"
+          (click)="setTimeframe(tf.value)"
+        >
+          {{ tf.label }}
+        </button>
+      }
+    </div>
+    <div class="ks-sep"></div>
+    <button
+      class="ks-btn"
+      [class.active]="activeSheet().chartSettings.chartStyle === 'candles'"
+      (click)="setChartStyle('candles')"
+    >
+      <app-icon name="candles" [size]="15" /> Candles
+    </button>
+    <button
+      class="ks-btn"
+      [class.active]="activeSheet().chartSettings.chartStyle === 'ohlc'"
+      (click)="setChartStyle('ohlc')"
+    >
+      Bar
+    </button>
+    <button
+      class="ks-btn"
+      [class.active]="activeSheet().chartSettings.chartStyle === 'line'"
+      (click)="setChartStyle('line')"
+    >
+      Line
+    </button>
+    <button
+      class="ks-btn"
+      title="Change Background and Candle Color"
+      (click)="showSkinModal.set(true)"
+    >
+      <app-icon name="palette" [size]="15" /> Skin
+    </button>
+    <div class="ks-sep"></div>
+    <button class="ks-btn" (click)="openAddIndicatorModal()">
+      <app-icon name="plus" [size]="14" /> Indicators
+    </button>
+    <button
+      class="ks-btn"
+      [class.active]="showWatchlistPanel()"
+      (click)="toggleWatchlistPanel()"
+    >
+      Market Watch
+    </button>
+    <button class="ks-btn" (click)="showChartSettings.set(true)">
+      Max Candles ({{ activeSheet().chartSettings.maxCandles }})
+    </button>
+    <div class="ks-spacer"></div>
+    <button
+      class="ks-btn"
+      [class.active]="store.mainView() === 'news'"
+      title="View stock details and news for the selected symbol"
+      (click)="toggleNewsView()"
+    >
+      News ({{ activeSheet().symbol }})
+    </button>
+    <button class="ks-btn" (click)="showAnalytics.set(true)">
+      Gann Pivots
+    </button>
+  </header>
+
+  <!-- 3. Middle Workspace -->
+  <div class="ks-workspace">
+    <!-- Left Watchlist Panel -->
+    @if (showWatchlistPanel()) {
+      <aside class="ks-left-panel" [style.background]="skin().toolbarColor">
+        <div class="ks-panel-section watchlist">
+          <div class="ks-section-header">
+            <span>Market Watch</span>
+            <div class="ks-section-header-actions">
+              <span class="ks-sym-sub">{{ filteredSymbols().length }}</span>
+              <button
+                type="button"
+                class="ks-icon-btn ks-filter-btn"
+                [class.open]="showPriceFilter()"
+                [class.active]="hasActivePriceFilter()"
+                aria-label="Filter stocks by price range and order"
+                [attr.aria-expanded]="showPriceFilter()"
+                [title]="priceFilterButtonTitle()"
+                (click)="togglePriceFilter()"
+              >
+                <app-icon name="filter" [size]="13" />
+                @if (priceSortOrder() === 'asc') {
+                  <app-icon name="arrow-up" [size]="10" />
+                }
+                @if (priceSortOrder() === 'desc') {
+                  <app-icon name="arrow-down" [size]="10" />
+                }
+                @if (hasPriceRange() && priceSortOrder() === 'none') {
+                  <span class="ks-filter-dot"></span>
+                }
+              </button>
+            </div>
+          </div>
+
+          <select
+            class="ks-select"
+            [value]="store.watchlist()"
+            (change)="onWatchlistChange($event)"
+          >
+            @for (g of watchlistGroups; track g) {
+              <option [value]="g">{{ g }}</option>
+            }
+          </select>
+
+          @if (showPriceFilter()) {
+            <app-market-watch-filter
+              [range]="priceRange()"
+              [sortOrder]="priceSortOrder()"
+              (rangeChange)="priceRange.set($event)"
+              (sortOrderChange)="priceSortOrder.set($event)"
+              (resetFilter)="resetPriceFilter()"
+              (closePanel)="showPriceFilter.set(false)"
+            />
+          }
+
+          <div
+            #watchlistListEl
+            class="ks-list"
+            tabindex="0"
+            role="listbox"
+            aria-label="Market Watch symbols"
+            [attr.aria-activedescendant]="activeWatchlistDescendant()"
+            title="Use Up/Down, Home/End, PageUp/PageDown, or type symbol to navigate"
+            (keydown)="handleWatchlistKeyDown($event)"
+          >
+            @if (filteredSymbols().length === 0) {
+              <div class="ks-list-empty">
+                <div>No stocks match current filter.</div>
+                @if (hasActivePriceFilter() || search().trim() !== '') {
+                  <button
+                    type="button"
+                    class="ks-btn small"
+                    (click)="clearAllWatchlistFilters()"
+                  >
+                    Clear filters
+                  </button>
+                }
+              </div>
+            } @else {
+              @for (item of filteredSymbols(); track item.symbol) {
+                @let quote = store.symbolQuotes().get(item.symbol);
+                @let isSelected = activeSheet().symbol === item.symbol;
+                <div
+                  [id]="'mw-item-' + item.symbol"
+                  role="option"
+                  [attr.aria-selected]="isSelected"
+                  class="ks-list-item"
+                  [class.selected]="isSelected"
+                  (click)="handleSelectWatchlistItem(item.symbol)"
+                >
+                  <div class="ks-sym-main">
+                    <div><b>{{ item.symbol }}</b></div>
+                    <div class="ks-sym-sub">{{ item.name }}</div>
+                  </div>
+                  <div class="ks-sym-price">
+                    <div>{{ quote?.priceText ?? '0.00' }}</div>
+                    <div
+                      class="ks-sym-sub"
+                      [style.color]="quote?.isUp ? skin().upCandle : skin().downCandle"
+                    >
+                      {{ quote?.chgText ?? '0.00%' }}
+                    </div>
+                  </div>
+                </div>
+              }
+            }
+          </div>
+        </div>
+      </aside>
+    }
+
+    <!-- Center Chart & News Area -->
+    <main class="ks-center" [style.background]="skin().chartBackground">
+      <div class="ks-view-tabs" [style.background]="skin().toolbarColor">
+        <button
+          class="ks-view-tab"
+          [class.active]="store.mainView() === 'main'"
+          (click)="store.mainView.set('main')"
+        >
+          Main
+        </button>
+        <button
+          class="ks-view-tab"
+          [class.active]="store.mainView() === 'multi'"
+          (click)="store.mainView.set('multi')"
+        >
+          Multiple Charts
+        </button>
+        <button
+          class="ks-view-tab"
+          [class.active]="store.mainView() === 'news'"
+          (click)="store.mainView.set('news')"
+        >
+          News
+        </button>
+      </div>
+
+      @if (store.mainView() === 'main') {
+        <app-chart-canvas
+          #primaryChart
+          [symbol]="activeSheet().symbol"
+          [bars]="activeChartData().bars"
+          [dataSource]="activeChartData().source"
+          [isLoading]="activeChartData().isLoading"
+          [skin]="skin()"
+          [settings]="activeSheet().chartSettings"
+          [indicators]="activeSheet().indicators"
+          [drawings]="activeSheet().drawings"
+          [activeTool]="activeTool()"
+          [defaultDrawingProps]="defaultDrawingProps"
+          (addDrawing)="handleAddDrawing($event)"
+          (selectDrawing)="handleSelectDrawing($event)"
+          (cancelTool)="activeTool.set('cursor')"
+          (toggleCrosshair)="toggleCrosshairFromMenu()"
+          (toggleIndicator)="toggleIndicator($event)"
+          (editIndicator)="openEditIndicatorModal($event)"
+          (deleteIndicator)="deleteIndicator($event)"
+        />
+      } @else if (store.mainView() === 'multi') {
+        <div class="ks-quad-grid">
+          @for (qSym of store.quadSymbols(); track $index) {
+            @let qData = store.resolveChartData(qSym, activeTimeframe());
+            <div class="ks-quad-cell" [style.background]="skin().chartBackground">
+              <div class="ks-quad-bar" [style.background]="skin().toolbarColor">
+                <select
+                  class="ks-select"
+                  style="margin: 0"
+                  [value]="qSym"
+                  (change)="onQuadSymbolChange($index, $event)"
+                >
+                  @for (s of baseSymbols; track s.symbol) {
+                    <option [value]="s.symbol">{{ s.symbol }}</option>
+                  }
+                </select>
+              </div>
+              <app-chart-canvas
+                [symbol]="qSym"
+                [bars]="qData.bars"
+                [dataSource]="qData.source"
+                [isLoading]="qData.isLoading"
+                [skin]="skin()"
+                [settings]="activeSheet().chartSettings"
+                [indicators]="quadOverlayIndicators()"
+                [drawings]="emptyDrawings"
+                [interactiveLegend]="false"
+                activeTool="cursor"
+                [defaultDrawingProps]="defaultDrawingProps"
+                (toggleCrosshair)="toggleCrosshairFromMenu()"
+              />
+            </div>
+          }
+        </div>
+      } @else {
+        <app-stock-news-view
+          [symbol]="activeSheet().symbol"
+          [symbolMeta]="store.activeSymbolMeta()"
+          [skin]="skin()"
+          [cacheVersion]="store.newsCacheVersion()"
+        />
+      }
+    </main>
+
+    <!-- Right Vertical Rail -->
+    @if (store.mainView() !== 'news') {
+      <aside class="ks-draw-rail" [style.background]="skin().toolbarColor">
+        @for (t of rightDrawTools; track t.id) {
+          <button
+            class="ks-rail-btn"
+            [class.active]="activeTool() === t.id"
+            [title]="t.label"
+            (click)="activeTool.set(t.id)"
+          >
+            {{ t.short }}
+          </button>
+        }
+        <div class="ks-spacer"></div>
+        <button class="ks-rail-btn" title="Zoom In" (click)="zoomCandles(-20)">+</button>
+        <button class="ks-rail-btn" title="Zoom Out" (click)="zoomCandles(20)">−</button>
+        <button
+          class="ks-rail-btn"
+          title="Clear Drawings"
+          (click)="clearDrawings()"
+        >
+          <app-icon name="trash" [size]="14" />
+        </button>
+      </aside>
+    }
+  </div>
+
+  <!-- 4. Bottom Sheet Tabs Bar -->
+  <footer class="ks-bottray" [style.background]="skin().toolbarColor">
+    <div class="ks-sheet-scroll">
+      @for (sh of store.sheets(); track sh.id) {
+        <button
+          class="ks-sheet-tab"
+          [class.active]="sh.id === activeSheet().id"
+          (click)="store.activeSheetId.set(sh.id)"
+        >
+          {{ sh.title }} ({{ sh.symbol }})
+        </button>
+      }
+    </div>
+    <button class="ks-btn small" (click)="showRiskCalc.set(true)">
+      Risk Calculator
+    </button>
+  </footer>
+
+  <!-- Modals -->
+  @if (showSkinModal()) {
+    <app-change-skin-modal
+      [skin]="skin()"
+      (applySkin)="store.applySkin($event)"
+      (closeModal)="showSkinModal.set(false)"
+    />
+  }
+
+  @if (showChartSettings()) {
+    <app-chart-settings-modal
+      [settings]="activeSheet().chartSettings"
+      (applySettings)="updateChartSettings($event)"
+      (closeModal)="showChartSettings.set(false)"
+    />
+  }
+
+  @if (indicatorModal().open) {
+    <app-indicator-modal
+      [editing]="indicatorModal().editing"
+      [activeIndicators]="activeSheet().indicators"
+      (editIndicator)="openEditIndicatorModal($event)"
+      (toggleIndicator)="toggleIndicator($event)"
+      (deleteIndicator)="deleteIndicator($event)"
+      (saveIndicator)="saveIndicator($event)"
+      (applyStrategy)="applyIndicatorStrategy($event)"
+      (closeModal)="closeIndicatorModal()"
+    />
+  }
+
+  @if (editingDrawing(); as edDrw) {
+    <app-drawing-props-modal
+      [drawing]="edDrw"
+      (saveDrawing)="saveDrawing($event)"
+      (deleteDrawing)="deleteDrawing($event)"
+      (closeModal)="editingDrawing.set(null)"
+    />
+  }
+
+  @if (scannerModal().open) {
+    <app-scanner-modal
+      [initialMode]="scannerModal().mode"
+      [initialScan]="scannerModal().scan"
+      [barsBySymbol]="store.mergedBarsBySymbol()"
+      (openSymbol)="store.openSymbolInActiveSheet($event)"
+      (closeModal)="closeScannerModal()"
+    />
+  }
+
+  @if (showRiskCalc()) {
+    <app-risk-calculator-modal
+      [defaultEntry]="defaultRiskEntry()"
+      [symbol]="activeSheet().symbol"
+      [bars]="activeBars()"
+      (closeModal)="showRiskCalc.set(false)"
+    />
+  }
+
+  @if (showAnalytics()) {
+    <app-analytics-modal
+      [symbol]="activeSheet().symbol"
+      [bars]="activeBars()"
+      (closeModal)="showAnalytics.set(false)"
+    />
+  }
+
+  @if (showDataImport()) {
+    <app-data-import-modal
+      (importBars)="onImportBars($event)"
+      (closeModal)="showDataImport.set(false)"
+    />
+  }
+</div>

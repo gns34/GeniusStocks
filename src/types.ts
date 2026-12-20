@@ -9,7 +9,7 @@ export interface CandleBar {
 }
 
 export interface SkinSettings {
-  preset: 'dark' | 'light' | 'custom';
+  preset: 'dark' | 'light' | 'custom' | (string & {});
   chartBackground: string;
   indicatorBackground: string;
   toolbarColor: string;
@@ -35,11 +35,29 @@ export type IndicatorKind =
   | 'MA'
   | 'BB'
   | 'RSI'
+  | 'MACD'
   | 'ADX'
+  | 'SCO'
+  | 'ATR'
+  | 'OBV'
+  | 'VWAP'
+  | 'SUPERTREND'
+  | 'ICHIMOKU'
+  | 'PSAR'
+  | 'DONCHIAN'
+  | 'KELTNER'
+  | 'CCI'
+  | 'WILLR'
+  | 'MFI'
+  | 'ROC'
+  | 'CMF'
   | 'PIVOT'
   | 'ZIGZAG'
-  | 'KEYZONE'
-  | 'SCO';
+  | 'KEYZONE';
+
+export type IndicatorSource = 'close' | 'open' | 'high' | 'low' | 'hl2' | 'hlc3' | 'ohlc4';
+export type MaMethod = 'SMA' | 'EMA' | 'WMA' | 'RMA';
+export type PivotType = 'classic' | 'fibonacci' | 'camarilla';
 
 export interface IndicatorConfig {
   id: string;
@@ -49,9 +67,20 @@ export interface IndicatorConfig {
   enabled: boolean;
   color: string;
   length: number;
-  param2: number; // e.g. StdDev for BB, Overbought for RSI, % for ZigZag
-  param3: number; // e.g. Oversold for RSI, %D for SCO
-  maType?: 'SMA' | 'EMA';
+  param2: number; // BB: StdDev, RSI/SCO: Overbought, ADX: Threshold, ZIGZAG: Deviation %, SUPERTREND: Factor, MACD: Slow Len, KEYZONE: Zone %, PIVOT: Levels
+  param3: number; // RSI/SCO: Oversold, MACD: Signal Len, KEYZONE: Max Zones
+  maType?: MaMethod;
+  source?: IndicatorSource;
+  secondaryColor?: string;
+  tertiaryColor?: string;
+  lineWidth?: number;
+  smoothK?: number;
+  smoothD?: number;
+  adxSmoothing?: number;
+  fastLength?: number;
+  slowLength?: number;
+  signalLength?: number;
+  pivotType?: PivotType;
 }
 
 export type DrawingToolType =

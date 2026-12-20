@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "outDir": "./out-tsc/server",
+    "types": ["node"],
+    "noEmit": true
+  },
+  "include": [
+    "server/**/*.ts"
+  ]
+}

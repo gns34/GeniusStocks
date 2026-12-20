@@ -1,7 +1,6 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import type { Connect, Plugin } from 'vite';
 
 export interface CandleBar {
   date: string;
@@ -1568,112 +1567,102 @@ async function handleIndianMarketStatus(req: IncomingMessage, res: ServerRespons
   });
 }
 
-function attachMarketMiddleware(middlewares: Connect.Server): void {
-  middlewares.use(async (req, res, next) => {
-    const rawUrl = req.url ?? '';
-    if (!rawUrl.startsWith('/api/market/')) {
-      next();
-      return;
-    }
+export async function handleMarketRequest(
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<boolean> {
+  const rawUrl = req.url ?? '';
+  if (!rawUrl.startsWith('/api/market/')) {
+    return false;
+  }
 
-    try {
-      const pathname = new URL(rawUrl, 'http://localhost').pathname;
-      if (pathname === '/api/market/cached-prices' && req.method === 'GET') {
-        const cache = await readPriceCache();
-        sendJson(res, 200, cache);
-        return;
-      }
-      if (pathname === '/api/market/cached-news' && req.method === 'GET') {
-        const reqUrl = new URL(rawUrl, 'http://localhost');
-        const symbol = (reqUrl.searchParams.get('symbol') ?? '').trim().toUpperCase();
-        const cache = await readNewsCache();
-        if (symbol) {
-          const entry = cache.newsBySymbol[symbol] ?? null;
-          sendJson(res, 200, {
-            symbol,
-            updatedAt: entry?.updatedAt ?? null,
-            query: entry?.query ?? null,
-            items: entry?.items ?? [],
-          });
-          return;
-        }
-        sendJson(res, 200, cache);
-        return;
-      }
-      if (pathname === '/api/market/price-status' && req.method === 'GET') {
-        const cache = await readPriceCache();
-        const status = priceBatchRunner.getStatus();
-        sendJson(res, 200, {
-          ...status,
-          updatedAt: status.updatedAt ?? cache.updatedAt,
-          cachedCount: Object.keys(cache.barsBySymbol).length,
-        });
-        return;
-      }
-      if (pathname === '/api/market/news-status' && req.method === 'GET') {
-        const cache = await readNewsCache();
-        const status = newsBatchRunner.getStatus();
-        sendJson(res, 200, {
-          ...status,
-          updatedAt: status.updatedAt ?? cache.updatedAt,
-          cachedCount: Object.keys(cache.newsBySymbol).length,
-        });
-        return;
-      }
-      if (pathname === '/api/market/update-all' && req.method === 'POST') {
-        await handleUpdateAll(req, res);
-        return;
-      }
-      if (pathname === '/api/market/refresh-quotes' && req.method === 'POST') {
-        await handleRefreshQuotes(req, res);
-        return;
-      }
-      if (pathname === '/api/market/cancel-update' && req.method === 'POST') {
-        priceBatchRunner.cancel();
-        newsBatchRunner.cancel();
-        sendJson(res, 200, {
-          priceStatus: priceBatchRunner.getStatus(),
-          newsStatus: newsBatchRunner.getStatus(),
-        });
-        return;
-      }
-      if (pathname === '/api/market/nifty500' && req.method === 'GET') {
-        await handleGetNifty500(req, res);
-        return;
-      }
-      if (pathname === '/api/market/chart' && req.method === 'GET') {
-        await handleChartTimeframe(req, res);
-        return;
-      }
-      if (pathname === '/api/market/stock-details' && req.method === 'GET') {
-        await handleStockDetails(req, res);
-        return;
-      }
-      if (pathname === '/api/market/status' && req.method === 'GET') {
-        await handleIndianMarketStatus(req, res);
-        return;
-      }
-      sendJson(res, 404, { error: 'Not found' });
-    } catch (err) {
-      if (!res.headersSent) {
-        sendJson(res, 500, {
-          error: err instanceof Error ? err.message : 'Internal market API error',
-        });
-      } else if (!res.writableEnded) {
-        res.end();
-      }
+  try {
+    const pathname = new URL(rawUrl, 'http://localhost').pathname;
+    if (pathname === '/api/market/cached-prices' && req.method === 'GET') {
+      const cache = await readPriceCache();
+      sendJson(res, 200, cache);
+      return true;
     }
-  });
-}
-
-export function marketApiPlugin(): Plugin {
-  return {
-    name: 'geniusstocks-market-api',
-    configureServer(server) {
-      attachMarketMiddleware(server.middlewares);
-    },
-    configurePreviewServer(server) {
-      attachMarketMiddleware(server.middlewares);
-    },
-  };
+    if (pathname === '/api/market/cached-news' && req.method === 'GET') {
+      const reqUrl = new URL(rawUrl, 'http://localhost');
+      const symbol = (reqUrl.searchParams.get('symbol') ?? '').trim().toUpperCase();
+      const cache = await readNewsCache();
+      if (symbol) {
+        const entry = cache.newsBySymbol[symbol] ?? null;
+        sendJson(res, 200, {
+          symbol,
+          updatedAt: entry?.updatedAt ?? null,
+          query: entry?.query ?? null,
+          items: entry?.items ?? [],
+        });
+        return true;
+      }
+      sendJson(res, 200, cache);
+      return true;
+    }
+    if (pathname === '/api/market/price-status' && req.method === 'GET') {
+      const cache = await readPriceCache();
+      const status = priceBatchRunner.getStatus();
+      sendJson(res, 200, {
+        ...status,
+        updatedAt: status.updatedAt ?? cache.updatedAt,
+        cachedCount: Object.keys(cache.barsBySymbol).length,
+      });
+      return true;
+    }
+    if (pathname === '/api/market/news-status' && req.method === 'GET') {
+      const cache = await readNewsCache();
+      const status = newsBatchRunner.getStatus();
+      sendJson(res, 200, {
+        ...status,
+        updatedAt: status.updatedAt ?? cache.updatedAt,
+        cachedCount: Object.keys(cache.newsBySymbol).length,
+      });
+      return true;
+    }
+    if (pathname === '/api/market/update-all' && req.method === 'POST') {
+      await handleUpdateAll(req, res);
+      return true;
+    }
+    if (pathname === '/api/market/refresh-quotes' && req.method === 'POST') {
+      await handleRefreshQuotes(req, res);
+      return true;
+    }
+    if (pathname === '/api/market/cancel-update' && req.method === 'POST') {
+      priceBatchRunner.cancel();
+      newsBatchRunner.cancel();
+      sendJson(res, 200, {
+        priceStatus: priceBatchRunner.getStatus(),
+        newsStatus: newsBatchRunner.getStatus(),
+      });
+      return true;
+    }
+    if (pathname === '/api/market/nifty500' && req.method === 'GET') {
+      await handleGetNifty500(req, res);
+      return true;
+    }
+    if (pathname === '/api/market/chart' && req.method === 'GET') {
+      await handleChartTimeframe(req, res);
+      return true;
+    }
+    if (pathname === '/api/market/stock-details' && req.method === 'GET') {
+      await handleStockDetails(req, res);
+      return true;
+    }
+    if (pathname === '/api/market/status' && req.method === 'GET') {
+      await handleIndianMarketStatus(req, res);
+      return true;
+    }
+    sendJson(res, 404, { error: 'Not found' });
+    return true;
+  } catch (err) {
+    if (!res.headersSent) {
+      sendJson(res, 500, {
+        error: err instanceof Error ? err.message : 'Internal market API error',
+      });
+    } else if (!res.writableEnded) {
+      res.end();
+    }
+    return true;
+  }
 }
