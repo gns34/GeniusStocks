@@ -5,7 +5,7 @@ import { handleMarketRequest } from './marketApi';
 
 const SERVE_DIST = process.argv.includes('--serve-dist');
 const PORT = Number(process.env.MARKET_API_PORT ?? (SERVE_DIST ? 4200 : 3001));
-const DIST_DIR = path.resolve(process.cwd(), 'dist', 'geniusstocks-web', 'browser');
+const DIST_DIR = path.resolve(process.cwd(), 'dist', 'geniusstocks', 'browser');
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
