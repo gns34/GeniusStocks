@@ -1070,6 +1070,7 @@ async function handleAiPrediction(req: IncomingMessage, res: ServerResponse): Pr
   const prediction = await fetchGeminiWeeklyPrediction({
     apiKey,
     model,
+    fallbackModels: process.env.GEMINI_FALLBACK_MODEL,
     context,
   });
 

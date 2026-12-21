@@ -7,6 +7,7 @@ import {
   AiPredictionOutlook,
   AiPredictionTechnicalSnapshot,
   CandleBar,
+  DEFAULT_GEMINI_FALLBACK_MODELS,
   DEFAULT_GEMINI_MODEL,
   NewsArticle,
 } from './marketTypes';
@@ -15,7 +16,8 @@ import { aggregateDailyToWeekly } from './marketFetchers';
 export const AI_PREDICTION_DISCLAIMER =
   'AI-generated weekly market outlook for research and educational purposes only. Not SEBI-registered investment advice.';
 
-const GEMINI_TIMEOUT_MS = 25_000;
+const GEMINI_PRIMARY_TIMEOUT_MS = 12_000;
+const GEMINI_FINAL_TIMEOUT_MS = 18_000;
 
 export interface AiPredictionStockContext {
   symbol: string;
@@ -546,9 +548,128 @@ const GEMINI_RESPONSE_SCHEMA = {
   ],
 };
 
+export function resolveGeminiModelCandidates(
+  primaryModel?: string,
+  fallbackConfig?: string | string[]
+): string[] {
+  const primary = primaryModel?.trim() || DEFAULT_GEMINI_MODEL;
+  const fallbacks = Array.isArray(fallbackConfig)
+    ? fallbackConfig
+    : typeof fallbackConfig === 'string' && fallbackConfig.trim()
+      ? fallbackConfig.split(',')
+      : [...DEFAULT_GEMINI_FALLBACK_MODELS];
+
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of [primary, ...fallbacks]) {
+    const clean = raw.trim();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function isRetryableGeminiError(status: number, message?: string): boolean {
+  if (status === 408 || status === 429 || status === 404 || status >= 500) {
+    return true;
+  }
+  if (status === 400 && message) {
+    const lower = message.toLowerCase();
+    return lower.includes('model') && (lower.includes('not found') || lower.includes('unsupported'));
+  }
+  return false;
+}
+
+async function callSingleGeminiModel(params: {
+  apiKey: string;
+  model: string;
+  prompt: string;
+  timeoutMs: number;
+  fetchFn: typeof fetch;
+}): Promise<{ rawText: string }> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+
+  let res: Response;
+  try {
+    res = await params.fetchFn(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': params.apiKey,
+      },
+      body: JSON.stringify({
+        contents: [
+          {
+            role: 'user',
+            parts: [{ text: params.prompt }],
+          },
+        ],
+        generationConfig: {
+          temperature: 0.2,
+          responseMimeType: 'application/json',
+          responseSchema: GEMINI_RESPONSE_SCHEMA,
+        },
+      }),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') {
+      const timeoutErr = new Error(`Gemini API request timed out (${params.model})`);
+      (timeoutErr as Error & { retryable?: boolean }).retryable = true;
+      throw timeoutErr;
+    }
+    const netErr = err instanceof Error ? err : new Error('Gemini network request failed');
+    (netErr as Error & { retryable?: boolean }).retryable = true;
+    throw netErr;
+  } finally {
+    clearTimeout(timer);
+  }
+
+  if (!res.ok) {
+    const errPayload: any = await res.json().catch(() => null);
+    const apiMsg = errPayload?.error?.message;
+    const msg = apiMsg
+      ? `Gemini API error (${res.status}): ${apiMsg}`
+      : `Gemini API request failed (HTTP ${res.status})`;
+    const httpErr = new Error(msg);
+    (httpErr as Error & { retryable?: boolean }).retryable = isRetryableGeminiError(
+      res.status,
+      apiMsg
+    );
+    throw httpErr;
+  }
+
+  const body: any = await res.json();
+  const parts: any[] = body?.candidates?.[0]?.content?.parts ?? [];
+  const rawText = parts
+    .map((p) => (typeof p?.text === 'string' ? p.text : ''))
+    .join('')
+    .trim();
+
+  if (!rawText) {
+    const blockReason = body?.promptFeedback?.blockReason;
+    const emptyErr = new Error(
+      blockReason
+        ? `Gemini blocked prediction response (${blockReason})`
+        : 'Gemini API returned no prediction text'
+    );
+    (emptyErr as Error & { retryable?: boolean }).retryable = !blockReason;
+    throw emptyErr;
+  }
+
+  return { rawText };
+}
+
 export async function fetchGeminiWeeklyPrediction(params: {
   apiKey: string;
   model?: string;
+  fallbackModels?: string | string[];
+  primaryTimeoutMs?: number;
+  finalTimeoutMs?: number;
   context: AiPredictionStockContext;
   now?: Date;
   fetchFn?: typeof fetch;
@@ -558,7 +679,7 @@ export async function fetchGeminiWeeklyPrediction(params: {
     throw new Error('Gemini_API key is required');
   }
 
-  const model = params.model?.trim() || DEFAULT_GEMINI_MODEL;
+  const models = resolveGeminiModelCandidates(params.model, params.fallbackModels);
   const now = params.now ?? new Date();
   const weeklyBars =
     params.context.weeklyBars && params.context.weeklyBars.length > 0
@@ -573,67 +694,44 @@ export async function fetchGeminiWeeklyPrediction(params: {
     targetWeekLabel,
   });
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
   const doFetch = params.fetchFn ?? fetch;
+  const primaryTimeoutMs = params.primaryTimeoutMs ?? GEMINI_PRIMARY_TIMEOUT_MS;
+  const finalTimeoutMs = params.finalTimeoutMs ?? GEMINI_FINAL_TIMEOUT_MS;
 
-  let res: Response;
-  try {
-    res = await doFetch(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: prompt }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-          responseSchema: GEMINI_RESPONSE_SCHEMA,
-        },
-      }),
-      signal: controller.signal,
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === 'AbortError') {
-      throw new Error('Gemini API request timed out');
+  const attemptedModels: string[] = [];
+  let selectedModel = models[0];
+  let rawText = '';
+  let lastError: unknown = null;
+
+  for (let i = 0; i < models.length; i++) {
+    const candidateModel = models[i];
+    const isLast = i === models.length - 1;
+    attemptedModels.push(candidateModel);
+
+    try {
+      const res = await callSingleGeminiModel({
+        apiKey,
+        model: candidateModel,
+        prompt,
+        timeoutMs: isLast ? finalTimeoutMs : primaryTimeoutMs,
+        fetchFn: doFetch,
+      });
+      selectedModel = candidateModel;
+      rawText = res.rawText;
+      break;
+    } catch (err) {
+      lastError = err;
+      const retryable = Boolean((err as { retryable?: boolean })?.retryable);
+      if (!retryable || isLast) {
+        throw err;
+      }
     }
-    throw err;
-  } finally {
-    clearTimeout(timer);
   }
-
-  if (!res.ok) {
-    const errPayload: any = await res.json().catch(() => null);
-    const apiMsg = errPayload?.error?.message;
-    throw new Error(
-      apiMsg
-        ? `Gemini API error (${res.status}): ${apiMsg}`
-        : `Gemini API request failed (HTTP ${res.status})`
-    );
-  }
-
-  const body: any = await res.json();
-  const parts: any[] = body?.candidates?.[0]?.content?.parts ?? [];
-  const rawText = parts
-    .map((p) => (typeof p?.text === 'string' ? p.text : ''))
-    .join('')
-    .trim();
 
   if (!rawText) {
-    const blockReason = body?.promptFeedback?.blockReason;
-    throw new Error(
-      blockReason
-        ? `Gemini blocked prediction response (${blockReason})`
-        : 'Gemini API returned no prediction text'
-    );
+    throw lastError instanceof Error
+      ? lastError
+      : new Error('Gemini API returned no prediction text');
   }
 
   const parsed = parseGeminiPredictionResponse(rawText, snapshot.lastClose);
@@ -656,7 +754,9 @@ export async function fetchGeminiWeeklyPrediction(params: {
           (params.context.quarters?.length ?? 0) > 0
       ),
     },
-    model,
+    model: selectedModel,
+    fallbackUsed: attemptedModels.length > 1,
+    attemptedModels,
     generatedAt: now.toISOString(),
     cached: false,
     disclaimer: AI_PREDICTION_DISCLAIMER,

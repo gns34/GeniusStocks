@@ -420,6 +420,8 @@ export interface AiPredictionData {
     hasFundamentals: boolean;
   };
   model: string;
+  fallbackUsed?: boolean;
+  attemptedModels?: string[];
   generatedAt: string;
   cached: boolean;
   disclaimer: string;

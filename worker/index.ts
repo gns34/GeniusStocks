@@ -707,6 +707,7 @@ async function handleAiPrediction(url: URL, env: Env): Promise<Response> {
   const prediction = await fetchGeminiWeeklyPrediction({
     apiKey,
     model,
+    fallbackModels: env.GEMINI_FALLBACK_MODEL,
     context,
   });
 
@@ -724,6 +725,7 @@ async function handleAiPrediction(url: URL, env: Env): Promise<Response> {
       message: 'ai_prediction_generated',
       symbol,
       model: prediction.model,
+      fallbackUsed: Boolean(prediction.fallbackUsed),
       outlook: prediction.outlook,
       confidence: prediction.confidence,
     })

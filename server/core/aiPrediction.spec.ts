@@ -199,5 +199,136 @@ describe('aiPrediction', () => {
         fetchFn: mockFetch as unknown as typeof fetch,
       })
     ).rejects.toThrow('Gemini API error (400): API key not valid');
+
+    // Non-retryable 400 invalid API key should fail fast without calling fallback
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to alternative model when default model slows down (times out) or rate-limits', async () => {
+    const fallbackPayload = {
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                text: JSON.stringify({
+                  outlook: 'BEARISH',
+                  confidence: 68,
+                  conviction: 'MEDIUM',
+                  summary: 'Fallback model detected weakening short-term momentum.',
+                  expectedRangeLow: 980,
+                  expectedRangeHigh: 1040,
+                  keySupport: 975,
+                  keyResistance: 1045,
+                  invalidationLevel: 1055,
+                  bullishDrivers: [],
+                  bearishRisks: [
+                    {
+                      title: 'Resistance Rejection',
+                      detail: 'Failed to hold above recent swing high',
+                      category: 'technical',
+                    },
+                  ],
+                }),
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const mockFetch = vi
+      .fn()
+      // First call simulates primary model slowing down past primaryTimeoutMs (AbortError)
+      .mockImplementationOnce((_url: string, init?: RequestInit) => {
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            const err = new Error('The operation was aborted');
+            err.name = 'AbortError';
+            reject(err);
+          });
+        });
+      })
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(fallbackPayload), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        })
+      );
+
+    const res = await fetchGeminiWeeklyPrediction({
+      apiKey: 'test-key',
+      model: 'gemini-3.8-flash',
+      fallbackModels: ['gemini-3.5-flash-lite'],
+      primaryTimeoutMs: 20,
+      finalTimeoutMs: 1000,
+      context: {
+        symbol: 'INFY',
+        companyName: 'Infosys Limited',
+        isIndex: false,
+        dailyBars: makeDailyBars(60),
+      },
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(String(mockFetch.mock.calls[0][0])).toContain('gemini-3.8-flash:generateContent');
+    expect(String(mockFetch.mock.calls[1][0])).toContain('gemini-3.5-flash-lite:generateContent');
+    expect(res.model).toBe('gemini-3.5-flash-lite');
+    expect(res.fallbackUsed).toBe(true);
+    expect(res.attemptedModels).toEqual(['gemini-3.8-flash', 'gemini-3.5-flash-lite']);
+    expect(res.outlook).toBe('BEARISH');
+  });
+
+  it('falls back to alternative model on HTTP 429 or 503', async () => {
+    const okPayload = {
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                text: JSON.stringify({
+                  outlook: 'BULLISH',
+                  confidence: 71,
+                  conviction: 'MEDIUM',
+                  summary: 'Fallback succeeded after 429.',
+                  expectedRangeLow: 1010,
+                  expectedRangeHigh: 1070,
+                  keySupport: 1000,
+                  keyResistance: 1080,
+                  invalidationLevel: 990,
+                  bullishDrivers: [],
+                  bearishRisks: [],
+                }),
+              },
+            ],
+          },
+        },
+      ],
+    };
+
+    const mockFetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'Resource exhausted' } }), { status: 429 })
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(okPayload), { status: 200 })
+      );
+
+    const res = await fetchGeminiWeeklyPrediction({
+      apiKey: 'test-key',
+      context: {
+        symbol: 'HDFCBANK',
+        companyName: 'HDFC Bank Limited',
+        isIndex: false,
+        dailyBars: makeDailyBars(60),
+      },
+      fetchFn: mockFetch as unknown as typeof fetch,
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(res.model).toBe('gemini-3.5-flash-lite');
+    expect(res.fallbackUsed).toBe(true);
   });
 });

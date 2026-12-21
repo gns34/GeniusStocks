@@ -214,6 +214,8 @@ export interface AiPredictionData {
     hasFundamentals: boolean;
   };
   model: string;
+  fallbackUsed?: boolean;
+  attemptedModels?: string[];
   generatedAt: string;
   cached: boolean;
   disclaimer: string;
@@ -222,3 +224,4 @@ export interface AiPredictionData {
 export const AI_PREDICTION_HORIZON = 'next_week' as const;
 export const AI_PREDICTION_TTL_MS = 6 * 60 * 60 * 1000;
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
+export const DEFAULT_GEMINI_FALLBACK_MODELS = ['gemini-3.5-flash-lite'] as const;

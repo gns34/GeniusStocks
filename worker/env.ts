@@ -9,4 +9,5 @@ export interface Env {
   Gemini_API?: string;
   GEMINI_API_KEY?: string;
   GEMINI_MODEL?: string;
+  GEMINI_FALLBACK_MODEL?: string;
 }

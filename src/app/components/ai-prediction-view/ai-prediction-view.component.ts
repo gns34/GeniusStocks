@@ -37,8 +37,11 @@ import { IconComponent } from '../icon/icon.component';
               <app-icon name="sparkles" [size]="12" /> Gemini AI · Next Week
             </span>
             @if (prediction(); as pred) {
-              <span class="ks-news-badge">
-                {{ pred.cached ? 'Cached' : 'Fresh' }} · {{ pred.model }}
+              <span
+                class="ks-news-badge"
+                [title]="pred.attemptedModels?.length ? 'Models tried: ' + pred.attemptedModels.join(' -> ') : pred.model"
+              >
+                {{ pred.cached ? 'Cached' : 'Fresh' }} · {{ pred.model }}{{ pred.fallbackUsed ? ' (Fallback)' : '' }}
               </span>
             }
           </div>
