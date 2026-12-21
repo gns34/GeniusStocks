@@ -44,6 +44,7 @@ import {
 import {
   buildAiPredictionStockContext,
   fetchGeminiWeeklyPrediction,
+  sanitizeRequestedModel,
 } from './core/aiPrediction';
 import {
   aggregateDailyToWeekly,
@@ -989,7 +990,20 @@ async function handleAiPrediction(req: IncomingMessage, res: ServerResponse): Pr
     return;
   }
 
-  const cacheKey = `${symbol}:${AI_PREDICTION_HORIZON}`;
+  let requestedModel: string | undefined;
+  try {
+    requestedModel = sanitizeRequestedModel(reqUrl.searchParams.get('model'));
+  } catch (err) {
+    sendJson(res, 400, {
+      error: err instanceof Error ? err.message : 'Invalid model parameter',
+    });
+    return;
+  }
+
+  const cacheHorizon = requestedModel
+    ? `${AI_PREDICTION_HORIZON}:${requestedModel}`
+    : AI_PREDICTION_HORIZON;
+  const cacheKey = `${symbol}:${cacheHorizon}`;
   const cacheMap = await readAiPredictionsCache();
   const cachedEntry = cacheMap[cacheKey];
   if (!forceRefresh && cachedEntry && cachedEntry.expiresAt > Date.now()) {
@@ -1066,7 +1080,7 @@ async function handleAiPrediction(req: IncomingMessage, res: ServerResponse): Pr
     newsItems,
   });
 
-  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const model = requestedModel || process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
   const prediction = await fetchGeminiWeeklyPrediction({
     apiKey,
     model,

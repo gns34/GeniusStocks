@@ -224,4 +224,77 @@ export interface AiPredictionData {
 export const AI_PREDICTION_HORIZON = 'next_week' as const;
 export const AI_PREDICTION_TTL_MS = 6 * 60 * 60 * 1000;
 export const DEFAULT_GEMINI_MODEL = 'gemini-3.8-flash';
-export const DEFAULT_GEMINI_FALLBACK_MODELS = ['gemini-3.5-flash-lite'] as const;
+export const DEFAULT_GEMINI_FALLBACK_MODELS = [
+  'gemini-3.8-flash',
+  'gemini-3.5-flash-lite',
+] as const;
+
+export interface AiModelOption {
+  id: string;
+  label: string;
+  tier: 'current' | 'legacy';
+  description: string;
+}
+
+export const AI_MODEL_OPTIONS: readonly AiModelOption[] = [
+  {
+    id: 'gemini-3.8-flash',
+    label: 'Gemini 3.8 Flash (Default)',
+    tier: 'current',
+    description: 'Balanced speed and reasoning depth',
+  },
+  {
+    id: 'gemini-3.5-flash-lite',
+    label: 'Gemini 3.5 Flash-Lite',
+    tier: 'current',
+    description: 'Fastest low-latency text generation',
+  },
+  {
+    id: 'gemini-4-carbon',
+    label: 'Gemini 4 Carbon',
+    tier: 'current',
+    description: 'Deep reasoning and complex analysis',
+  },
+  {
+    id: 'gemini-4-neon',
+    label: 'Gemini 4 Neon',
+    tier: 'current',
+    description: 'High-precision analytical model',
+  },
+  {
+    id: 'gemini-3-flash-preview',
+    label: 'Gemini 3 Flash Preview',
+    tier: 'current',
+    description: 'Gemini 3 Flash preview series',
+  },
+  {
+    id: 'gemini-2.5-flash',
+    label: 'Gemini 2.5 Flash (Legacy)',
+    tier: 'legacy',
+    description: 'Earlier Gemini 2.5 Flash workhorse',
+  },
+  {
+    id: 'gemini-2.5-flash-lite',
+    label: 'Gemini 2.5 Flash-Lite (Legacy)',
+    tier: 'legacy',
+    description: 'Lightweight Gemini 2.5 text model',
+  },
+  {
+    id: 'gemini-2.5-pro',
+    label: 'Gemini 2.5 Pro (Legacy)',
+    tier: 'legacy',
+    description: 'Earlier Gemini 2.5 Pro reasoning model',
+  },
+  {
+    id: 'gemini-2.0-flash',
+    label: 'Gemini 2.0 Flash (Older)',
+    tier: 'legacy',
+    description: 'Classic Gemini 2.0 Flash text model',
+  },
+  {
+    id: 'gemini-2.0-flash-lite',
+    label: 'Gemini 2.0 Flash-Lite (Older)',
+    tier: 'legacy',
+    description: 'Classic lightweight Gemini 2.0 model',
+  },
+];

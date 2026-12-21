@@ -218,10 +218,11 @@ export class MarketApiService {
 
   async fetchAiPrediction(
     symbol: string,
-    options?: { name?: string; refresh?: boolean; signal?: AbortSignal }
+    options?: { name?: string; model?: string; refresh?: boolean; signal?: AbortSignal }
   ): Promise<AiPredictionData> {
     const params = new URLSearchParams({ symbol });
     if (options?.name) params.set('name', options.name);
+    if (options?.model && options.model !== 'auto') params.set('model', options.model);
     if (options?.refresh) params.set('refresh', '1');
     const res = await fetch(`/api/market/ai-prediction?${params.toString()}`, {
       signal: options?.signal,

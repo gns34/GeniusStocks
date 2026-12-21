@@ -5,6 +5,8 @@ import {
   fetchGeminiWeeklyPrediction,
   getNextWeekRangeIst,
   parseGeminiPredictionResponse,
+  resolveGeminiModelCandidates,
+  sanitizeRequestedModel,
 } from './aiPrediction';
 
 function makeDailyBars(count: number, trendPerBar = 1.5): CandleBar[] {
@@ -381,5 +383,17 @@ describe('aiPrediction', () => {
     });
 
     expect(res.outlook).toBe('BULLISH');
+  });
+
+  it('validates requested model names and builds ordered fallback candidates', () => {
+    expect(sanitizeRequestedModel('auto')).toBeUndefined();
+    expect(sanitizeRequestedModel('  gemini-2.5-flash  ')).toBe('gemini-2.5-flash');
+    expect(() => sanitizeRequestedModel('bad/model?foo=1')).toThrow('Invalid AI model identifier');
+
+    expect(resolveGeminiModelCandidates('gemini-2.0-flash')).toEqual([
+      'gemini-2.0-flash',
+      'gemini-3.8-flash',
+      'gemini-3.5-flash-lite',
+    ]);
   });
 });

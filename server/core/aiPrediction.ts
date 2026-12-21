@@ -548,20 +548,30 @@ const GEMINI_RESPONSE_SCHEMA = {
   ],
 };
 
+export function sanitizeRequestedModel(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.toLowerCase() === 'auto') return undefined;
+  if (!/^[a-zA-Z0-9._-]{2,80}$/.test(trimmed)) {
+    throw new Error('Invalid AI model identifier');
+  }
+  return trimmed;
+}
+
 export function resolveGeminiModelCandidates(
   primaryModel?: string,
   fallbackConfig?: string | string[]
 ): string[] {
   const primary = primaryModel?.trim() || DEFAULT_GEMINI_MODEL;
-  const fallbacks = Array.isArray(fallbackConfig)
+  const customFallbacks = Array.isArray(fallbackConfig)
     ? fallbackConfig
     : typeof fallbackConfig === 'string' && fallbackConfig.trim()
       ? fallbackConfig.split(',')
-      : [...DEFAULT_GEMINI_FALLBACK_MODELS];
+      : [];
 
   const seen = new Set<string>();
   const out: string[] = [];
-  for (const raw of [primary, ...fallbacks]) {
+  for (const raw of [primary, ...customFallbacks, ...DEFAULT_GEMINI_FALLBACK_MODELS]) {
     const clean = raw.trim();
     if (clean && !seen.has(clean)) {
       seen.add(clean);

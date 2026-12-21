@@ -7,9 +7,26 @@ import {
   input,
   signal,
 } from '@angular/core';
-import { AiPredictionData, SkinSettings, SymbolMeta } from '../../../types';
+import {
+  AI_MODEL_OPTIONS,
+  AiPredictionData,
+  SkinSettings,
+  SymbolMeta,
+} from '../../../types';
 import { MarketApiService } from '../../services/market-api.service';
 import { IconComponent } from '../icon/icon.component';
+
+const AI_MODEL_STORAGE_KEY = 'geniusstocks_ai_model_v1';
+const CUSTOM_MODEL_SENTINEL = '__custom__';
+
+function loadSavedModelChoice(): string {
+  try {
+    const saved = localStorage.getItem(AI_MODEL_STORAGE_KEY)?.trim();
+    return saved || 'auto';
+  } catch {
+    return 'auto';
+  }
+}
 
 @Component({
   selector: 'app-ai-prediction-view',
@@ -82,13 +99,63 @@ import { IconComponent } from '../icon/icon.component';
             </div>
           }
 
-          <button
-            class="ks-btn primary"
-            [disabled]="loading()"
-            (click)="triggerRefresh()"
-          >
-            {{ loading() ? 'Analyzing...' : 'Regenerate' }}
-          </button>
+          <div class="ks-ai-controls">
+            <label class="ks-ai-model-wrap" title="Switch Gemini AI model (current & older text models)">
+              <span class="ks-ai-model-label">Model</span>
+              <select
+                class="ks-select ks-ai-model-select"
+                [value]="selectValue()"
+                [disabled]="loading()"
+                (change)="onModelSelectChange($event)"
+              >
+                <option value="auto">Auto (Default + Fallback)</option>
+                <optgroup label="Current Text Models">
+                  @for (opt of currentModelOptions; track opt.id) {
+                    <option [value]="opt.id" [title]="opt.description">
+                      {{ opt.label }}
+                    </option>
+                  }
+                </optgroup>
+                <optgroup label="Older / Legacy Models">
+                  @for (opt of legacyModelOptions; track opt.id) {
+                    <option [value]="opt.id" [title]="opt.description">
+                      {{ opt.label }}
+                    </option>
+                  }
+                </optgroup>
+                <option [value]="customSentinel">Custom Model ID...</option>
+              </select>
+            </label>
+
+            @if (isCustomMode()) {
+              <div class="ks-ai-custom-model">
+                <input
+                  type="text"
+                  class="ks-input ks-ai-custom-input"
+                  placeholder="e.g. gemini-3.8-flash"
+                  [value]="customModelDraft()"
+                  (input)="onCustomDraftInput($event)"
+                  (keydown.enter)="applyCustomModel()"
+                />
+                <button
+                  type="button"
+                  class="ks-btn small"
+                  [disabled]="loading() || !customModelDraft().trim()"
+                  (click)="applyCustomModel()"
+                >
+                  Use
+                </button>
+              </div>
+            }
+
+            <button
+              class="ks-btn primary"
+              [disabled]="loading()"
+              (click)="triggerRefresh()"
+            >
+              {{ loading() ? 'Analyzing...' : 'Regenerate' }}
+            </button>
+          </div>
         </div>
       </section>
 
@@ -273,9 +340,37 @@ import { IconComponent } from '../icon/icon.component';
 export class AiPredictionViewComponent {
   private readonly api = inject(MarketApiService);
 
+  readonly customSentinel = CUSTOM_MODEL_SENTINEL;
+  readonly currentModelOptions = AI_MODEL_OPTIONS.filter((m) => m.tier === 'current');
+  readonly legacyModelOptions = AI_MODEL_OPTIONS.filter((m) => m.tier === 'legacy');
+  private readonly knownModelIds = new Set(AI_MODEL_OPTIONS.map((m) => m.id));
+
   readonly symbol = input.required<string>();
   readonly symbolMeta = input<SymbolMeta | undefined>(undefined);
   readonly skin = input.required<SkinSettings>();
+
+  readonly selectedModel = signal<string>(loadSavedModelChoice());
+  readonly customModeOpen = signal<boolean>(false);
+  readonly customModelDraft = signal<string>(
+    (() => {
+      const initial = loadSavedModelChoice();
+      return initial !== 'auto' && !AI_MODEL_OPTIONS.some((m) => m.id === initial)
+        ? initial
+        : '';
+    })()
+  );
+
+  readonly isCustomMode = computed(() => {
+    const sel = this.selectedModel();
+    return (
+      this.customModeOpen() ||
+      (sel !== 'auto' && !this.knownModelIds.has(sel))
+    );
+  });
+
+  readonly selectValue = computed(() =>
+    this.isCustomMode() ? CUSTOM_MODEL_SENTINEL : this.selectedModel()
+  );
 
   readonly prediction = signal<AiPredictionData | null>(null);
   readonly loading = signal<boolean>(true);
@@ -299,6 +394,7 @@ export class AiPredictionViewComponent {
     effect((onCleanup) => {
       const sym = this.symbol();
       const metaName = this.symbolMeta()?.name;
+      const model = this.selectedModel();
       const tick = this.refreshTick();
       const isManualRefresh = tick > this.prevRefreshTick;
       this.prevRefreshTick = tick;
@@ -310,6 +406,7 @@ export class AiPredictionViewComponent {
       this.api
         .fetchAiPrediction(sym, {
           name: metaName,
+          model,
           refresh: isManualRefresh,
           signal: controller.signal,
         })
@@ -328,6 +425,36 @@ export class AiPredictionViewComponent {
 
       onCleanup(() => controller.abort());
     });
+  }
+
+  onModelSelectChange(e: Event): void {
+    const val = (e.target as HTMLSelectElement).value;
+    if (val === CUSTOM_MODEL_SENTINEL) {
+      this.customModeOpen.set(true);
+      return;
+    }
+    this.customModeOpen.set(false);
+    this.persistModelChoice(val);
+  }
+
+  onCustomDraftInput(e: Event): void {
+    this.customModelDraft.set((e.target as HTMLInputElement).value);
+  }
+
+  applyCustomModel(): void {
+    const cleaned = this.customModelDraft().trim();
+    if (!cleaned) return;
+    this.customModeOpen.set(false);
+    this.persistModelChoice(cleaned);
+  }
+
+  private persistModelChoice(model: string): void {
+    this.selectedModel.set(model);
+    try {
+      localStorage.setItem(AI_MODEL_STORAGE_KEY, model);
+    } catch {
+      // ignore storage errors
+    }
   }
 
   triggerRefresh(): void {

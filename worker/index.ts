@@ -21,6 +21,7 @@ import {
 import {
   buildAiPredictionStockContext,
   fetchGeminiWeeklyPrediction,
+  sanitizeRequestedModel,
 } from '../server/core/aiPrediction';
 import {
   computeNextNightlyRun,
@@ -631,8 +632,22 @@ async function handleAiPrediction(url: URL, env: Env): Promise<Response> {
     return jsonResponse({ error: 'symbol query parameter is required' }, 400);
   }
 
+  let requestedModel: string | undefined;
+  try {
+    requestedModel = sanitizeRequestedModel(url.searchParams.get('model'));
+  } catch (err) {
+    return jsonResponse(
+      { error: err instanceof Error ? err.message : 'Invalid model parameter' },
+      400
+    );
+  }
+
+  const cacheHorizon = requestedModel
+    ? `${AI_PREDICTION_HORIZON}:${requestedModel}`
+    : AI_PREDICTION_HORIZON;
+
   if (!forceRefresh) {
-    const cached = await getAiPredictionCache(env.DB, symbol, AI_PREDICTION_HORIZON);
+    const cached = await getAiPredictionCache(env.DB, symbol, cacheHorizon);
     if (cached) {
       return jsonResponse(cached);
     }
@@ -703,7 +718,7 @@ async function handleAiPrediction(url: URL, env: Env): Promise<Response> {
     newsItems,
   });
 
-  const model = env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const model = requestedModel || env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
   const prediction = await fetchGeminiWeeklyPrediction({
     apiKey,
     model,
@@ -714,7 +729,7 @@ async function handleAiPrediction(url: URL, env: Env): Promise<Response> {
   await saveAiPredictionCache(
     env.DB,
     symbol,
-    AI_PREDICTION_HORIZON,
+    cacheHorizon,
     prediction.model,
     prediction,
     AI_PREDICTION_TTL_MS
