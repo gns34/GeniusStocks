@@ -1470,6 +1470,16 @@ html, body, app-root {
   color: #ef5350;
 }
 
+.ks-dropdown-info {
+  opacity: 0.78;
+  font-size: 10.5px;
+  border-top: 1px solid var(--border-color);
+  margin-top: 3px;
+  padding-top: 5px;
+  cursor: default;
+  pointer-events: none;
+}
+
 /* Stock Details & News Tab */
 .ks-news-view {
   flex: 1;

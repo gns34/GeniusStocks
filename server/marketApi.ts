@@ -18,6 +18,10 @@ import {
   NEWS_ITEM_CONCURRENCY,
   NEWS_ITEM_DELAY_MS,
   NIFTY500_TTL_MS,
+  NIGHTLY_UPDATE_HOUR,
+  NIGHTLY_UPDATE_MINUTE,
+  NIGHTLY_UPDATE_TIMEZONE,
+  NightlyJobStatus,
   PRICE_BATCH_INTERVAL_MS,
   PRICE_BATCH_SIZE,
   PRICE_ITEM_CONCURRENCY,
@@ -27,6 +31,12 @@ import {
   TIMEFRAME_SPEC,
   TimeframeKey,
 } from './core/marketTypes';
+import {
+  buildSymbolListAndNames,
+  computeNextNightlyRun,
+  createNightlyStatusDefaults,
+  formatScheduleLabel,
+} from './core/nightlySchedule';
 import {
   aggregateDailyToWeekly,
   buildNewsQuery,
@@ -62,11 +72,16 @@ const CACHE_DIR = path.resolve(process.cwd(), 'data');
 const CACHE_FILE = path.join(CACHE_DIR, 'prices-cache.json');
 const NEWS_CACHE_FILE = path.join(CACHE_DIR, 'news-cache.json');
 const STOCKS_CACHE_FILE = path.join(CACHE_DIR, 'stocks-cache.json');
+const NIGHTLY_STATUS_FILE = path.join(CACHE_DIR, 'nightly-status.json');
 
 let nifty500Cache: { fetchedAt: number; payload: any } | null = null;
 let priceCacheMemory: PriceCacheFile | null = null;
 let newsCacheMemory: NewsCacheFile | null = null;
 let stocksCacheMemory: { updatedAt: string | null; stocks: any[] } | null = null;
+let nightlyStatusMemory: NightlyJobStatus | null = null;
+let nightlyTimer: ReturnType<typeof setTimeout> | null = null;
+let nightlySchedulerStarted = false;
+let activeNightlyRun = false;
 
 const detailsCache = new Map<string, { fetchedAt: number; payload: unknown }>();
 const chartCache = new Map<string, { fetchedAt: number; ttlMs: number; payload: unknown }>();
@@ -109,6 +124,7 @@ function createBatchJobRunner<TBatchCtx>(options: {
   itemDelayMs: number;
   processItem: (sym: string, ctx: TBatchCtx, signal: AbortSignal) => Promise<boolean>;
   commitBatch: (ctx: TBatchCtx, completedAt: string) => Promise<string[]>;
+  onComplete?: (status: BatchJobStatus) => void | Promise<void>;
 }): BatchJobRunner<TBatchCtx> {
   let runId = 0;
   let abortController: AbortController | null = null;
@@ -243,6 +259,7 @@ function createBatchJobRunner<TBatchCtx>(options: {
         // Aborted by a newer Update Data run
       } finally {
         if (currentRunId === runId) {
+          const wasRunning = status.running;
           status = {
             ...status,
             running: false,
@@ -250,6 +267,9 @@ function createBatchJobRunner<TBatchCtx>(options: {
           };
           if (abortController === controller) {
             abortController = null;
+          }
+          if (wasRunning && !signal.aborted && options.onComplete) {
+            void Promise.resolve(options.onComplete(getStatus())).catch(() => undefined);
           }
         }
       }
@@ -451,6 +471,7 @@ const priceBatchRunner = createBatchJobRunner<PriceBatchContext>({
     }
     return updatedSyms;
   },
+  onComplete: () => finalizeNightlyJobIfDone(),
 });
 
 function startPriceBatchJob(symbols: string[], symbolNames: Record<string, string>): PriceBatchStatus {
@@ -496,6 +517,7 @@ const newsBatchRunner = createBatchJobRunner<NewsBatchContext>({
     }
     return updatedSyms;
   },
+  onComplete: () => finalizeNightlyJobIfDone(),
 });
 
 function startNewsBatchJob(symbols: string[], symbolNames: Record<string, string>): NewsBatchStatus {
@@ -539,6 +561,7 @@ async function handleUpdateAll(req: IncomingMessage, res: ServerResponse): Promi
     newsSymbols = symbols.filter((s) => !newsCache.newsBySymbol[s]);
   }
 
+  activeNightlyRun = false;
   const priceStatus = startPriceBatchJob(priceSymbols, symbolNames);
   const newsStatus =
     mode === 'prices-only'
@@ -924,6 +947,268 @@ async function handleIndianMarketStatus(req: IncomingMessage, res: ServerRespons
   });
 }
 
+async function readStocksCache(): Promise<{ updatedAt: string | null; stocks: any[] }> {
+  if (stocksCacheMemory) {
+    return stocksCacheMemory;
+  }
+  try {
+    const raw = await fs.readFile(STOCKS_CACHE_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    stocksCacheMemory = {
+      updatedAt: parsed.updatedAt ?? null,
+      stocks: Array.isArray(parsed.stocks) ? parsed.stocks : [],
+    };
+  } catch {
+    stocksCacheMemory = { updatedAt: null, stocks: [] };
+  }
+  return stocksCacheMemory;
+}
+
+function getNightlyScheduleConfig(): {
+  enabled: boolean;
+  timeZone: string;
+  hour: number;
+  minute: number;
+  scheduleLabel: string;
+} {
+  const enabled = process.env.NIGHTLY_UPDATE_ENABLED !== 'false';
+  const timeZone = process.env.NIGHTLY_UPDATE_TIMEZONE?.trim() || NIGHTLY_UPDATE_TIMEZONE;
+  const rawHour = Number(process.env.NIGHTLY_UPDATE_HOUR ?? NIGHTLY_UPDATE_HOUR);
+  const rawMinute = Number(process.env.NIGHTLY_UPDATE_MINUTE ?? NIGHTLY_UPDATE_MINUTE);
+  const hour = Number.isInteger(rawHour) && rawHour >= 0 && rawHour <= 23 ? rawHour : NIGHTLY_UPDATE_HOUR;
+  const minute =
+    Number.isInteger(rawMinute) && rawMinute >= 0 && rawMinute <= 59
+      ? rawMinute
+      : NIGHTLY_UPDATE_MINUTE;
+  return {
+    enabled,
+    timeZone,
+    hour,
+    minute,
+    scheduleLabel: formatScheduleLabel(hour, minute, timeZone),
+  };
+}
+
+async function readNightlyStatus(): Promise<NightlyJobStatus> {
+  const cfg = getNightlyScheduleConfig();
+  const now = new Date();
+  if (!nightlyStatusMemory) {
+    try {
+      const raw = await fs.readFile(NIGHTLY_STATUS_FILE, 'utf8');
+      const parsed = JSON.parse(raw);
+      nightlyStatusMemory = createNightlyStatusDefaults(now, {
+        ...parsed,
+        enabled: cfg.enabled,
+        timezone: cfg.timeZone,
+        scheduleLabel: cfg.scheduleLabel,
+      });
+    } catch {
+      nightlyStatusMemory = createNightlyStatusDefaults(now, {
+        enabled: cfg.enabled,
+        timezone: cfg.timeZone,
+        scheduleLabel: cfg.scheduleLabel,
+      });
+    }
+  }
+  const nextRunMs = nightlyStatusMemory.nextRunAt ? Date.parse(nightlyStatusMemory.nextRunAt) : NaN;
+  const nextRunAt =
+    Number.isFinite(nextRunMs) && nextRunMs > now.getTime()
+      ? nightlyStatusMemory.nextRunAt
+      : computeNextNightlyRun(now, cfg).toISOString();
+  return {
+    ...nightlyStatusMemory,
+    enabled: cfg.enabled,
+    timezone: cfg.timeZone,
+    scheduleLabel: cfg.scheduleLabel,
+    nextRunAt,
+  };
+}
+
+async function writeNightlyStatus(next: NightlyJobStatus): Promise<void> {
+  nightlyStatusMemory = next;
+  await writeAtomicJson(NIGHTLY_STATUS_FILE, next);
+}
+
+async function finalizeNightlyJobIfDone(): Promise<void> {
+  if (!activeNightlyRun) return;
+  if (priceBatchRunner.getStatus().running || newsBatchRunner.getStatus().running) return;
+  activeNightlyRun = false;
+  const current = await readNightlyStatus();
+  if (current.lastOutcome !== 'started') return;
+  const completedAt = new Date().toISOString();
+  const cfg = getNightlyScheduleConfig();
+  await writeNightlyStatus({
+    ...current,
+    lastOutcome: 'completed',
+    lastCompletedAt: completedAt,
+    lastError: null,
+    nextRunAt: computeNextNightlyRun(new Date(), cfg).toISOString(),
+  });
+  console.log(
+    JSON.stringify({
+      message: 'nightly_job_completed',
+      completedAt,
+      symbolCount: current.lastSymbolCount,
+    })
+  );
+}
+
+async function resolveNodeNightlySymbols(): Promise<{
+  symbols: string[];
+  symbolNames: Record<string, string>;
+}> {
+  const stocksCache = await readStocksCache();
+  if (stocksCache.stocks.length > 0) {
+    return buildSymbolListAndNames(stocksCache.stocks);
+  }
+
+  const priceCache = await readPriceCache();
+  const priceSyms = Array.from(
+    new Set([
+      ...Object.keys(priceCache.barsBySymbol),
+      ...Object.keys(priceCache.quotesBySymbol),
+    ])
+  );
+  if (priceSyms.length > 0) {
+    return buildSymbolListAndNames(priceSyms.map((symbol) => ({ symbol })));
+  }
+
+  const nseData = await fetchNseNifty500Index(nseCookieStore);
+  const nowIso = new Date().toISOString();
+  if (nseData.constituents.length > 0) {
+    const seededStocks = nseData.constituents.map((c) => ({
+      symbol: c.symbol,
+      name: c.companyName ?? c.symbol,
+      sector: c.industry ?? 'Custom',
+      watchlists: ['NIFTY 500', 'AllCash'],
+      basePrice: c.price ?? 0,
+      isCustom: false,
+    }));
+    stocksCacheMemory = { updatedAt: nowIso, stocks: seededStocks };
+    await writeAtomicJson(STOCKS_CACHE_FILE, stocksCacheMemory);
+    return buildSymbolListAndNames(seededStocks);
+  }
+
+  return { symbols: [], symbolNames: {} };
+}
+
+export async function runNightlyUpdateNow(): Promise<NightlyJobStatus> {
+  const cfg = getNightlyScheduleConfig();
+  const now = new Date();
+  const nowIso = now.toISOString();
+  const nextRunAt = computeNextNightlyRun(now, cfg).toISOString();
+  const current = await readNightlyStatus();
+
+  if (priceBatchRunner.getStatus().running || newsBatchRunner.getStatus().running) {
+    const skipped: NightlyJobStatus = {
+      ...current,
+      nextRunAt,
+      lastAttemptAt: nowIso,
+      lastOutcome: 'skipped-running',
+      lastError: null,
+    };
+    await writeNightlyStatus(skipped);
+    return skipped;
+  }
+
+  try {
+    const { symbols, symbolNames } = await resolveNodeNightlySymbols();
+    if (symbols.length === 0) {
+      const empty: NightlyJobStatus = {
+        ...current,
+        nextRunAt,
+        lastAttemptAt: nowIso,
+        lastOutcome: 'skipped-empty',
+        lastError: 'No stocks available in cache or NSE Nifty 500 feed',
+      };
+      await writeNightlyStatus(empty);
+      return empty;
+    }
+
+    nifty500Cache = null;
+    activeNightlyRun = true;
+    startPriceBatchJob(symbols, symbolNames);
+    startNewsBatchJob(symbols, symbolNames);
+
+    const started: NightlyJobStatus = {
+      ...current,
+      enabled: cfg.enabled,
+      timezone: cfg.timeZone,
+      scheduleLabel: cfg.scheduleLabel,
+      nextRunAt,
+      lastAttemptAt: nowIso,
+      lastStartedAt: nowIso,
+      lastOutcome: 'started',
+      lastError: null,
+      lastTriggerSource: 'nightly-cron',
+      lastSymbolCount: symbols.length,
+    };
+    await writeNightlyStatus(started);
+    console.log(
+      JSON.stringify({
+        message: 'nightly_job_started',
+        startedAt: nowIso,
+        symbolCount: symbols.length,
+        nextRunAt,
+      })
+    );
+    return started;
+  } catch (err) {
+    activeNightlyRun = false;
+    const failed: NightlyJobStatus = {
+      ...current,
+      nextRunAt,
+      lastAttemptAt: nowIso,
+      lastOutcome: 'failed',
+      lastError: err instanceof Error ? err.message : 'Nightly update failed to start',
+      lastTriggerSource: 'nightly-cron',
+    };
+    await writeNightlyStatus(failed);
+    return failed;
+  }
+}
+
+export function startNightlyUpdateScheduler(): void {
+  if (nightlySchedulerStarted) return;
+  const cfg = getNightlyScheduleConfig();
+  if (!cfg.enabled) {
+    console.log('[geniusstocks-api] nightly 03:00 AM IST auto-update scheduler is disabled');
+    return;
+  }
+  nightlySchedulerStarted = true;
+
+  const scheduleNext = (fromDate = new Date()) => {
+    if (!nightlySchedulerStarted) return;
+    const target = computeNextNightlyRun(fromDate, cfg);
+    const delayMs = Math.max(1000, target.getTime() - Date.now());
+    nightlyTimer = setTimeout(() => {
+      nightlyTimer = null;
+      if (!nightlySchedulerStarted) return;
+      if (Date.now() + 1000 < target.getTime()) {
+        scheduleNext(new Date());
+        return;
+      }
+      void runNightlyUpdateNow().finally(() => {
+        scheduleNext(new Date(Date.now() + 1000));
+      });
+    }, delayMs);
+    nightlyTimer.unref?.();
+    console.log(
+      `[geniusstocks-api] nightly auto-update scheduled for ${target.toISOString()} (${cfg.scheduleLabel})`
+    );
+  };
+
+  scheduleNext();
+}
+
+export function stopNightlyUpdateScheduler(): void {
+  nightlySchedulerStarted = false;
+  if (nightlyTimer !== null) {
+    clearTimeout(nightlyTimer);
+    nightlyTimer = null;
+  }
+}
+
 export async function handleMarketRequest(
   req: IncomingMessage,
   res: ServerResponse
@@ -936,22 +1221,11 @@ export async function handleMarketRequest(
   try {
     const pathname = new URL(rawUrl, 'http://localhost').pathname;
     if (pathname === '/api/market/stocks' && req.method === 'GET') {
-      if (!stocksCacheMemory) {
-        try {
-          const raw = await fs.readFile(STOCKS_CACHE_FILE, 'utf8');
-          const parsed = JSON.parse(raw);
-          stocksCacheMemory = {
-            updatedAt: parsed.updatedAt ?? null,
-            stocks: Array.isArray(parsed.stocks) ? parsed.stocks : [],
-          };
-        } catch {
-          stocksCacheMemory = { updatedAt: null, stocks: [] };
-        }
-      }
+      const stocksCache = await readStocksCache();
       sendJson(res, 200, {
-        updatedAt: stocksCacheMemory.updatedAt,
-        count: stocksCacheMemory.stocks.length,
-        stocks: stocksCacheMemory.stocks,
+        updatedAt: stocksCache.updatedAt,
+        count: stocksCache.stocks.length,
+        stocks: stocksCache.stocks,
       });
       return true;
     }
@@ -1039,6 +1313,10 @@ export async function handleMarketRequest(
       });
       return true;
     }
+    if (pathname === '/api/market/nightly-status' && req.method === 'GET') {
+      sendJson(res, 200, await readNightlyStatus());
+      return true;
+    }
     if (pathname === '/api/market/update-all' && req.method === 'POST') {
       await handleUpdateAll(req, res);
       return true;
@@ -1048,8 +1326,21 @@ export async function handleMarketRequest(
       return true;
     }
     if (pathname === '/api/market/cancel-update' && req.method === 'POST') {
+      const wasNightly = activeNightlyRun;
+      activeNightlyRun = false;
       priceBatchRunner.cancel();
       newsBatchRunner.cancel();
+      if (wasNightly) {
+        const current = await readNightlyStatus();
+        if (current.lastOutcome === 'started') {
+          await writeNightlyStatus({
+            ...current,
+            lastOutcome: 'failed',
+            lastCompletedAt: new Date().toISOString(),
+            lastError: 'Cancelled',
+          });
+        }
+      }
       sendJson(res, 200, {
         priceStatus: priceBatchRunner.getStatus(),
         newsStatus: newsBatchRunner.getStatus(),

@@ -35,6 +35,12 @@
       ]
     }
   ],
+  "triggers": {
+    "crons": [
+      // 03:00 AM IST (UTC+05:30) = 21:30 UTC daily
+      "30 21 * * *"
+    ]
+  },
   "observability": {
     "logs": {
       "enabled": true,

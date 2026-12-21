@@ -6,6 +6,7 @@ import {
   ChartSettings,
   ChartSheet,
   NewsBatchStatus,
+  NightlyJobStatus,
   PriceBatchStatus,
   SkinSettings,
   SymbolMeta,
@@ -126,6 +127,7 @@ export class MarketStoreService {
   });
   readonly priceStatus = signal<PriceBatchStatus | null>(null);
   readonly newsStatus = signal<NewsBatchStatus | null>(null);
+  readonly nightlyStatus = signal<NightlyJobStatus | null>(null);
   readonly newsCacheVersion = signal<number>(0);
   readonly quoteRefreshing = signal<boolean>(false);
 
@@ -313,6 +315,16 @@ export class MarketStoreService {
       });
 
     this.api
+      .fetchNightlyStatus()
+      .then((st) => {
+        if (!active) return;
+        this.nightlyStatus.set(st);
+      })
+      .catch(() => {
+        // Ignore if nightly status is unavailable
+      });
+
+    this.api
       .fetchNifty500Data()
       .then((res) => {
         if (!active) return;
@@ -357,6 +369,12 @@ export class MarketStoreService {
                     this.attemptedFetch.clear();
                     this.timeframeBars.set({});
                     this.refreshNonce.update((n) => n + 1);
+                    this.api
+                      .fetchNightlyStatus()
+                      .then((ns) => {
+                        if (active) this.nightlyStatus.set(ns);
+                      })
+                      .catch(() => {});
                   }
                 })
                 .catch(() => {});

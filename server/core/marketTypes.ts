@@ -110,3 +110,49 @@ export const INITIAL_BATCH_STATUS: BatchJobStatus = {
   nextBatchAt: null,
   failed: [],
 };
+
+export type JobTriggerSource = 'manual' | 'nightly-cron';
+
+export type NightlyJobOutcome =
+  | 'idle'
+  | 'started'
+  | 'completed'
+  | 'skipped-running'
+  | 'skipped-empty'
+  | 'failed';
+
+export interface NightlyJobStatus {
+  enabled: boolean;
+  timezone: string;
+  scheduleLabel: string;
+  cronUtc: string;
+  nextRunAt: string | null;
+  lastAttemptAt: string | null;
+  lastStartedAt: string | null;
+  lastCompletedAt: string | null;
+  lastOutcome: NightlyJobOutcome;
+  lastError: string | null;
+  lastTriggerSource: JobTriggerSource | null;
+  lastSymbolCount: number;
+}
+
+export const NIGHTLY_UPDATE_TIMEZONE = 'Asia/Kolkata';
+export const NIGHTLY_UPDATE_HOUR = 3;
+export const NIGHTLY_UPDATE_MINUTE = 0;
+export const NIGHTLY_CRON_UTC = '30 21 * * *';
+export const NIGHTLY_SCHEDULE_LABEL = '03:00 AM IST daily';
+
+export const INITIAL_NIGHTLY_JOB_STATUS: NightlyJobStatus = {
+  enabled: true,
+  timezone: NIGHTLY_UPDATE_TIMEZONE,
+  scheduleLabel: NIGHTLY_SCHEDULE_LABEL,
+  cronUtc: NIGHTLY_CRON_UTC,
+  nextRunAt: null,
+  lastAttemptAt: null,
+  lastStartedAt: null,
+  lastCompletedAt: null,
+  lastOutcome: 'idle',
+  lastError: null,
+  lastTriggerSource: null,
+  lastSymbolCount: 0,
+};

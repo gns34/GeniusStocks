@@ -6,29 +6,44 @@ import {
   CachedSymbolNews,
   CandleBar,
   INITIAL_BATCH_STATUS,
+  JobTriggerSource,
   NEWS_BATCH_INTERVAL_MS,
   NEWS_BATCH_SIZE,
   NEWS_ITEM_CONCURRENCY,
   NEWS_ITEM_DELAY_MS,
+  NightlyJobStatus,
   PRICE_BATCH_INTERVAL_MS,
   PRICE_BATCH_SIZE,
   PRICE_ITEM_CONCURRENCY,
   PRICE_ITEM_DELAY_MS,
 } from '../../server/core/marketTypes';
 import {
+  NseCookieStore,
   buildNewsQuery,
   fetchGoogleNews,
+  fetchNseNifty500Index,
   fetchYahooChartForSymbol,
   fetchYahooSparkQuotes,
   num,
 } from '../../server/core/marketFetchers';
 import {
+  buildSymbolListAndNames,
+  computeNextNightlyRun,
+  createNightlyStatusDefaults,
+} from '../../server/core/nightlySchedule';
+import {
+  deleteEphemeral,
   filterMissingSymbols,
+  getAllQuotes,
+  getAllStocks,
+  getEphemeral,
   getMeta,
   jsonResponse,
   mergeNewsEntries,
   mergePriceEntries,
+  setEphemeral,
   setMeta,
+  upsertStocks,
 } from '../db/market-db';
 
 interface StoredJobState {
@@ -36,6 +51,7 @@ interface StoredJobState {
   remaining: string[];
   symbolNames: Record<string, string>;
   nextRunAt: number;
+  triggerSource?: JobTriggerSource;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -85,7 +101,8 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
     symbols: string[],
     batchSize: number,
     symbolNames: Record<string, string>,
-    prevUpdatedAt: string | null
+    prevUpdatedAt: string | null,
+    triggerSource: JobTriggerSource = 'manual'
   ): StoredJobState {
     const unique = Array.from(new Set(symbols.map((s) => s.trim().toUpperCase()).filter(Boolean)));
     const total = unique.length;
@@ -105,7 +122,50 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       remaining: unique,
       symbolNames,
       nextRunAt: Date.now(),
+      triggerSource,
     };
+  }
+
+  private createCookieStore(): NseCookieStore {
+    const KEY = 'nse_cookie';
+    return {
+      get: () => getEphemeral<string>(this.env.DB, KEY),
+      set: (cookie: string, ttlMs: number) => setEphemeral(this.env.DB, KEY, cookie, ttlMs),
+      clear: () => deleteEphemeral(this.env.DB, KEY),
+    };
+  }
+
+  private async getNightlyJobState(): Promise<NightlyJobStatus> {
+    const existing = await getMeta<NightlyJobStatus>(this.env.DB, 'nightly_job');
+    return createNightlyStatusDefaults(new Date(), existing ?? undefined);
+  }
+
+  private async finalizeNightlyJobIfDone(completedAt: string): Promise<void> {
+    const [nightlyJob, priceJob, newsJob] = await Promise.all([
+      this.getNightlyJobState(),
+      this.getJobState('price_job'),
+      this.getJobState('news_job'),
+    ]);
+
+    if (
+      nightlyJob.lastOutcome === 'started' &&
+      !priceJob.status.running &&
+      !newsJob.status.running &&
+      (priceJob.triggerSource === 'nightly-cron' || newsJob.triggerSource === 'nightly-cron')
+    ) {
+      await setMeta(
+        this.env.DB,
+        'nightly_job',
+        {
+          ...nightlyJob,
+          lastOutcome: 'completed',
+          lastCompletedAt: completedAt,
+          lastError: null,
+          nextRunAt: computeNextNightlyRun(new Date()).toISOString(),
+        } satisfies NightlyJobStatus,
+        completedAt
+      );
+    }
   }
 
   private async runPriceBatch(job: StoredJobState): Promise<void> {
@@ -183,6 +243,7 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       remaining: nextRemaining,
       symbolNames: job.symbolNames,
       nextRunAt,
+      triggerSource: job.triggerSource,
     };
 
     await setMeta(this.env.DB, 'price_job', nextState, batchCompletedAt);
@@ -251,6 +312,7 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       remaining: nextRemaining,
       symbolNames: job.symbolNames,
       nextRunAt,
+      triggerSource: job.triggerSource,
     };
 
     await setMeta(this.env.DB, 'news_job', nextState, batchCompletedAt);
@@ -274,7 +336,167 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
       await this.runNewsBatch(newsJob);
     }
 
+    await this.finalizeNightlyJobIfDone(new Date().toISOString());
     await this.scheduleNextAlarm();
+  }
+
+  private async resolveNightlySymbols(): Promise<{
+    symbols: string[];
+    symbolNames: Record<string, string>;
+  }> {
+    const { stocks } = await getAllStocks(this.env.DB);
+    if (stocks.length > 0) {
+      return buildSymbolListAndNames(stocks);
+    }
+
+    const { quotesBySymbol } = await getAllQuotes(this.env.DB);
+    const quoteSyms = Object.keys(quotesBySymbol);
+    if (quoteSyms.length > 0) {
+      return buildSymbolListAndNames(quoteSyms.map((symbol) => ({ symbol })));
+    }
+
+    const nseData = await fetchNseNifty500Index(this.createCookieStore(), this.env.NSE_PROXY_URL);
+    const nowIso = new Date().toISOString();
+    if (nseData.constituents.length > 0) {
+      const seededStocks = nseData.constituents.map((c) => ({
+        symbol: c.symbol,
+        name: c.companyName ?? c.symbol,
+        sector: c.industry ?? 'Custom',
+        watchlists: ['NIFTY 500', 'AllCash'],
+        basePrice: c.price ?? 0,
+        isCustom: false,
+      }));
+      await upsertStocks(this.env.DB, seededStocks, nowIso);
+      return buildSymbolListAndNames(seededStocks);
+    }
+
+    return { symbols: [], symbolNames: {} };
+  }
+
+  async triggerNightlyUpdate(): Promise<{
+    started: boolean;
+    reason: string;
+    nightlyStatus: NightlyJobStatus;
+    priceStatus: BatchJobStatus;
+    newsStatus: BatchJobStatus;
+  }> {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const nextRunIso = computeNextNightlyRun(now).toISOString();
+    const [priceJob, newsJob, existingAlarm, prevNightly] = await Promise.all([
+      this.getJobState('price_job'),
+      this.getJobState('news_job'),
+      this.ctx.storage.getAlarm(),
+      this.getNightlyJobState(),
+    ]);
+
+    const priceActive = priceJob.status.running && priceJob.remaining.length > 0;
+    const newsActive = newsJob.status.running && newsJob.remaining.length > 0;
+    if ((priceActive || newsActive) && existingAlarm !== null) {
+      const nightlyStatus: NightlyJobStatus = {
+        ...prevNightly,
+        nextRunAt: nextRunIso,
+        lastAttemptAt: nowIso,
+        lastOutcome: 'skipped-running',
+        lastError: null,
+      };
+      await setMeta(this.env.DB, 'nightly_job', nightlyStatus, nowIso);
+      return {
+        started: false,
+        reason: 'already_running',
+        nightlyStatus,
+        priceStatus: priceJob.status,
+        newsStatus: newsJob.status,
+      };
+    }
+
+    try {
+      const { symbols, symbolNames } = await this.resolveNightlySymbols();
+      if (symbols.length === 0) {
+        const nightlyStatus: NightlyJobStatus = {
+          ...prevNightly,
+          nextRunAt: nextRunIso,
+          lastAttemptAt: nowIso,
+          lastOutcome: 'skipped-empty',
+          lastError: 'No stocks available in D1 or NSE Nifty 500 feed',
+        };
+        await setMeta(this.env.DB, 'nightly_job', nightlyStatus, nowIso);
+        return {
+          started: false,
+          reason: 'no_symbols',
+          nightlyStatus,
+          priceStatus: priceJob.status,
+          newsStatus: newsJob.status,
+        };
+      }
+
+      const [prevPricesUpdatedAt, prevNewsUpdatedAt] = await Promise.all([
+        getMeta<string | null>(this.env.DB, 'prices_updated_at'),
+        getMeta<string | null>(this.env.DB, 'news_updated_at'),
+        deleteEphemeral(this.env.DB, 'nifty500_payload'),
+      ]);
+
+      const nextPriceJob = this.createInitialJobState(
+        symbols,
+        PRICE_BATCH_SIZE,
+        symbolNames,
+        priceJob.status.updatedAt ?? prevPricesUpdatedAt,
+        'nightly-cron'
+      );
+      const nextNewsJob = this.createInitialJobState(
+        symbols,
+        NEWS_BATCH_SIZE,
+        symbolNames,
+        newsJob.status.updatedAt ?? prevNewsUpdatedAt,
+        'nightly-cron'
+      );
+
+      const nightlyStatus: NightlyJobStatus = {
+        ...prevNightly,
+        enabled: true,
+        nextRunAt: nextRunIso,
+        lastAttemptAt: nowIso,
+        lastStartedAt: nowIso,
+        lastOutcome: 'started',
+        lastError: null,
+        lastTriggerSource: 'nightly-cron',
+        lastSymbolCount: symbols.length,
+      };
+
+      await Promise.all([
+        setMeta(this.env.DB, 'price_job', nextPriceJob, nowIso),
+        setMeta(this.env.DB, 'news_job', nextNewsJob, nowIso),
+        setMeta(this.env.DB, 'nightly_job', nightlyStatus, nowIso),
+      ]);
+
+      await this.scheduleNextAlarm();
+
+      return {
+        started: true,
+        reason: 'started',
+        nightlyStatus,
+        priceStatus: nextPriceJob.status,
+        newsStatus: nextNewsJob.status,
+      };
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Nightly update failed to start';
+      const nightlyStatus: NightlyJobStatus = {
+        ...prevNightly,
+        nextRunAt: nextRunIso,
+        lastAttemptAt: nowIso,
+        lastOutcome: 'failed',
+        lastError: message,
+        lastTriggerSource: 'nightly-cron',
+      };
+      await setMeta(this.env.DB, 'nightly_job', nightlyStatus, nowIso);
+      return {
+        started: false,
+        reason: 'error',
+        nightlyStatus,
+        priceStatus: priceJob.status,
+        newsStatus: newsJob.status,
+      };
+    }
   }
 
   override async fetch(request: Request): Promise<Response> {
@@ -350,19 +572,40 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
     }
 
     if (pathname === '/api/market/cancel-update' && request.method === 'POST') {
-      const [priceJob, newsJob] = await Promise.all([
+      const [priceJob, newsJob, nightlyJob] = await Promise.all([
         this.getJobState('price_job'),
         this.getJobState('news_job'),
+        this.getNightlyJobState(),
       ]);
+      const nowIso = new Date().toISOString();
+      const wasNightlyRunning =
+        nightlyJob.lastOutcome === 'started' &&
+        (priceJob.triggerSource === 'nightly-cron' || newsJob.triggerSource === 'nightly-cron');
       priceJob.status = { ...priceJob.status, running: false, nextBatchAt: null };
       priceJob.remaining = [];
       newsJob.status = { ...newsJob.status, running: false, nextBatchAt: null };
       newsJob.remaining = [];
-      await Promise.all([
+      const writes: Promise<unknown>[] = [
         setMeta(this.env.DB, 'price_job', priceJob),
         setMeta(this.env.DB, 'news_job', newsJob),
         this.ctx.storage.deleteAlarm(),
-      ]);
+      ];
+      if (wasNightlyRunning) {
+        writes.push(
+          setMeta(
+            this.env.DB,
+            'nightly_job',
+            {
+              ...nightlyJob,
+              lastOutcome: 'failed',
+              lastCompletedAt: nowIso,
+              lastError: 'Cancelled',
+            } satisfies NightlyJobStatus,
+            nowIso
+          )
+        );
+      }
+      await Promise.all(writes);
       return jsonResponse({
         priceStatus: priceJob.status,
         newsStatus: newsJob.status,

@@ -94,6 +94,9 @@
           <button class="ks-dropdown-item" (click)="refreshWatchlistsFromMenu()">
             Refresh WatchLists
           </button>
+          <div class="ks-dropdown-item ks-dropdown-info" [title]="updateStatusTooltip()">
+            {{ nightlyScheduleLabel() }}
+          </div>
         </div>
       }
     </div>

@@ -257,6 +257,31 @@ export interface BatchJobStatus {
 export type PriceBatchStatus = BatchJobStatus;
 export type NewsBatchStatus = BatchJobStatus;
 
+export type JobTriggerSource = 'manual' | 'nightly-cron';
+
+export type NightlyJobOutcome =
+  | 'idle'
+  | 'started'
+  | 'completed'
+  | 'skipped-running'
+  | 'skipped-empty'
+  | 'failed';
+
+export interface NightlyJobStatus {
+  enabled: boolean;
+  timezone: string;
+  scheduleLabel: string;
+  cronUtc: string;
+  nextRunAt: string | null;
+  lastAttemptAt: string | null;
+  lastStartedAt: string | null;
+  lastCompletedAt: string | null;
+  lastOutcome: NightlyJobOutcome;
+  lastError: string | null;
+  lastTriggerSource: JobTriggerSource | null;
+  lastSymbolCount: number;
+}
+
 export interface WikiSummary {
   title: string;
   extract: string;

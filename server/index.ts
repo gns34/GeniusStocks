@@ -1,7 +1,7 @@
 import http from 'node:http';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { handleMarketRequest } from './marketApi';
+import { handleMarketRequest, startNightlyUpdateScheduler } from './marketApi';
 
 const SERVE_DIST = process.argv.includes('--serve-dist');
 const PORT = Number(process.env.MARKET_API_PORT ?? (SERVE_DIST ? 4200 : 3001));
@@ -70,4 +70,5 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(
     `[geniusstocks-api] listening on http://127.0.0.1:${PORT}${SERVE_DIST ? ' (serving dist + API)' : ''}`
   );
+  startNightlyUpdateScheduler();
 });

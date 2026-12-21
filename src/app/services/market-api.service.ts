@@ -7,6 +7,7 @@ import {
   IndianMarketApiStatus,
   NewsBatchStatus,
   Nifty500Response,
+  NightlyJobStatus,
   PriceBatchStatus,
   QuoteRefreshResponse,
   StockCatalogItem,
@@ -175,6 +176,18 @@ export class MarketApiService {
     });
     if (!res.ok) {
       throw new Error(`Failed to fetch news batch status (HTTP ${res.status})`);
+    }
+    return res.json();
+  }
+
+  async fetchNightlyStatus(
+    options?: { signal?: AbortSignal }
+  ): Promise<NightlyJobStatus> {
+    const res = await fetch('/api/market/nightly-status', {
+      signal: options?.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Failed to fetch nightly schedule status (HTTP ${res.status})`);
     }
     return res.json();
   }

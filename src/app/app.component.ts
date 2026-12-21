@@ -218,6 +218,7 @@ export class AppComponent {
     const st = this.store.updateStatus();
     const p = this.store.priceStatus();
     const n = this.store.newsStatus();
+    const nightly = this.store.nightlyStatus();
     const totalSyms = this.store.allSymbols().length;
     const quotesCount = Object.keys(this.store.marketQuotes()).length;
     const barsCount = Object.keys(this.store.marketBars()).length;
@@ -233,10 +234,41 @@ export class AppComponent {
         : n?.updatedAt
           ? `News updated: ${n.updatedAt}`
           : null,
+      nightly?.enabled
+        ? `Auto-update: ${nightly.scheduleLabel}${nightly.lastCompletedAt ? ` (Last: ${nightly.lastCompletedAt})` : ''}`
+        : null,
       `Quotes: ${quotesCount}/${totalSyms} · EOD Bars: ${barsCount}/${totalSyms}`,
     ]
       .filter(Boolean)
       .join(' | ');
+  });
+
+  readonly nightlyScheduleLabel = computed(() => {
+    const nightly = this.store.nightlyStatus();
+    if (!nightly) return 'Auto-Update: 03:00 AM IST daily';
+    if (!nightly.enabled) return 'Auto-Update: Disabled';
+    const nextText = nightly.nextRunAt
+      ? new Date(nightly.nextRunAt).toLocaleString('en-IN', {
+          timeZone: nightly.timezone || 'Asia/Kolkata',
+          day: '2-digit',
+          month: 'short',
+          hour: '2-digit',
+          minute: '2-digit',
+        })
+      : null;
+    const statusSuffix =
+      nightly.lastOutcome === 'started'
+        ? 'Running'
+        : nightly.lastOutcome === 'completed' && nightly.lastCompletedAt
+          ? `Last: ${new Date(nightly.lastCompletedAt).toLocaleTimeString('en-IN', {
+              timeZone: nightly.timezone || 'Asia/Kolkata',
+              hour: '2-digit',
+              minute: '2-digit',
+            })}`
+          : nextText
+            ? `Next: ${nextText}`
+            : '';
+    return `Auto-Update: ${nightly.scheduleLabel}${statusSuffix ? ` (${statusSuffix})` : ''}`;
   });
 
   readonly updateStatusBadgeText = computed(() => {

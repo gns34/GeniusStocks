@@ -4,6 +4,7 @@ import type {
   CachedQuote,
   CachedSymbolNews,
   CandleBar,
+  NightlyJobStatus,
   TimeframeKey,
 } from '../server/core/marketTypes';
 import {
@@ -14,6 +15,10 @@ import {
   NIFTY500_TTL_MS,
   TIMEFRAME_SPEC,
 } from '../server/core/marketTypes';
+import {
+  computeNextNightlyRun,
+  createNightlyStatusDefaults,
+} from '../server/core/nightlySchedule';
 import {
   NseCookieStore,
   aggregateDailyToWeekly,
@@ -58,11 +63,11 @@ import {
   upsertStocks,
 } from './db/market-db';
 
-export { MarketCoordinatorDO } from './durable/market-coordinator';
+import { MarketCoordinatorDO } from './durable/market-coordinator';
+export { MarketCoordinatorDO };
 
-function getCoordinator(env: Env): DurableObjectStub {
-  const id = env.MARKET_COORDINATOR.idFromName('global');
-  return env.MARKET_COORDINATOR.get(id);
+function getCoordinator(env: Env): DurableObjectStub<MarketCoordinatorDO> {
+  return env.MARKET_COORDINATOR.getByName('global');
 }
 
 function createD1NseCookieStore(db: D1Database): NseCookieStore {
@@ -104,6 +109,17 @@ async function handleNewsStatus(env: Env): Promise<Response> {
     updatedAt: status.updatedAt ?? stats.newsUpdatedAt,
     cachedCount: stats.cachedCount,
   });
+}
+
+async function handleNightlyStatus(env: Env): Promise<Response> {
+  const now = new Date();
+  const saved = await getMeta<NightlyJobStatus>(env.DB, 'nightly_job');
+  const status = createNightlyStatusDefaults(now, saved ?? undefined);
+  const nextRunMs = status.nextRunAt ? Date.parse(status.nextRunAt) : NaN;
+  if (!Number.isFinite(nextRunMs) || nextRunMs <= now.getTime()) {
+    status.nextRunAt = computeNextNightlyRun(now).toISOString();
+  }
+  return jsonResponse(status);
 }
 
 async function handleGetStocks(env: Env): Promise<Response> {
@@ -679,6 +695,9 @@ export default {
       if (url.pathname === '/api/market/news-status' && request.method === 'GET') {
         return await handleNewsStatus(env);
       }
+      if (url.pathname === '/api/market/nightly-status' && request.method === 'GET') {
+        return await handleNightlyStatus(env);
+      }
 
       if (
         (url.pathname === '/api/market/update-all' && request.method === 'POST') ||
@@ -710,5 +729,26 @@ export default {
         500
       );
     }
+  },
+
+  async scheduled(controller: ScheduledController, env: Env): Promise<void> {
+    console.log(
+      JSON.stringify({
+        message: 'nightly_cron_triggered',
+        cron: controller.cron,
+        scheduledTime: new Date(controller.scheduledTime).toISOString(),
+      })
+    );
+    const result = await getCoordinator(env).triggerNightlyUpdate();
+    console.log(
+      JSON.stringify({
+        message: 'nightly_cron_dispatched',
+        started: result.started,
+        reason: result.reason,
+        symbolCount: result.nightlyStatus.lastSymbolCount,
+        outcome: result.nightlyStatus.lastOutcome,
+        error: result.nightlyStatus.lastError,
+      })
+    );
   },
 } satisfies ExportedHandler<Env>;
