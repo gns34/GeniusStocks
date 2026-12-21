@@ -503,7 +503,13 @@ async function handleChartTimeframe(url: URL, env: Env): Promise<Response> {
         const last = bars[bars.length - 1];
         const prev = bars[bars.length - 2] ?? last;
         const livePrice = num(meta?.regularMarketPrice) ?? last.close;
-        const prevClose = num(meta?.chartPreviousClose) ?? prev.close ?? livePrice;
+        const prevClose =
+          tfParam === 'D'
+            ? prev.close || livePrice
+            : num(meta?.regularMarketPreviousClose) ??
+              num(meta?.previousClose) ??
+              prev.close ??
+              livePrice;
         const changePct = prevClose ? ((livePrice - prevClose) / prevClose) * 100 : 0;
         const fetchedAt = new Date().toISOString();
         const quote = {

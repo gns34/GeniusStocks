@@ -460,7 +460,7 @@ export class MarketStoreService {
                 [key]: { bars: res.bars, source: res.source, fetchedAtMs },
               }));
             }
-            if (res.quote) {
+            if (res.quote && (activeTf === 'D' || !this.marketQuotes()[sym])) {
               this.marketQuotes.update((prev) => ({ ...prev, [sym]: res.quote! }));
             }
           })
