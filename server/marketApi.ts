@@ -9,6 +9,7 @@ import {
   CachedQuote,
   CachedSymbolNews,
   CandleBar,
+  DEFAULT_DAILY_RANGE,
   DEFAULT_GEMINI_MODEL,
   DETAILS_TTL_MS,
   HOLIDAY_MASTER_TTL_MS,
@@ -32,6 +33,7 @@ import {
   PRICE_ITEM_DELAY_MS,
   PriceBatchStatus,
   PriceCacheFile,
+  STARTUP_BARS_LIMIT,
   TIMEFRAME_SPEC,
   TimeframeKey,
 } from './core/marketTypes';
@@ -448,7 +450,13 @@ const priceBatchRunner = createBatchJobRunner<PriceBatchContext>({
   itemConcurrency: PRICE_ITEM_CONCURRENCY,
   itemDelayMs: PRICE_ITEM_DELAY_MS,
   processItem: async (sym, ctx, signal) => {
-    const { bars, meta } = await fetchYahooChartForSymbol(sym, '1y');
+    let fetched: { bars: CandleBar[]; meta: any };
+    try {
+      fetched = await fetchYahooChartForSymbol(sym, DEFAULT_DAILY_RANGE);
+    } catch {
+      fetched = await fetchYahooChartForSymbol(sym, '1y');
+    }
+    const { bars, meta } = fetched;
     if (signal.aborted) return false;
     if (!ctx.symbolNames[sym]) {
       const fallbackName = meta?.longName ?? meta?.shortName;
@@ -823,6 +831,33 @@ async function handleChartTimeframe(req: IncomingMessage, res: ServerResponse): 
     return;
   }
 
+  if (!forceRefresh && (tfParam === 'D' || tfParam === 'W')) {
+    const priceCache = await readPriceCache();
+    const cachedDaily = priceCache.barsBySymbol[symbol];
+    const updatedMs = priceCache.updatedAt ? Date.parse(priceCache.updatedAt) : NaN;
+    if (
+      cachedDaily &&
+      cachedDaily.length > STARTUP_BARS_LIMIT &&
+      Number.isFinite(updatedMs) &&
+      Date.now() - updatedMs < spec.ttlMs
+    ) {
+      const bars = tfParam === 'W' ? aggregateDailyToWeekly(cachedDaily) : cachedDaily;
+      const payload = {
+        symbol,
+        timeframe: tfParam,
+        yahooSymbol: toYahooSymbol(symbol),
+        delayed: true,
+        source: 'cache' as const,
+        fetchedAt: priceCache.updatedAt ?? new Date().toISOString(),
+        bars,
+        quote: priceCache.quotesBySymbol[symbol] ?? null,
+      };
+      chartCache.set(cacheKey, { fetchedAt: Date.now(), ttlMs: spec.ttlMs, payload });
+      sendJson(res, 200, payload);
+      return;
+    }
+  }
+
   const yahooSym = toYahooSymbol(symbol);
   let lastError: unknown = null;
   for (const range of spec.ranges) {
@@ -1026,7 +1061,7 @@ async function handleAiPrediction(req: IncomingMessage, res: ServerResponse): Pr
 
   if (dailyBars.length < 30) {
     try {
-      const yahooRes = await fetchYahooChartForSymbol(symbol, '1y', '1d', false);
+      const yahooRes = await fetchYahooChartForSymbol(symbol, DEFAULT_DAILY_RANGE, '1d', false);
       if (yahooRes.bars.length > dailyBars.length) {
         dailyBars = yahooRes.bars;
       }
@@ -1423,8 +1458,23 @@ export async function handleMarketRequest(
       return true;
     }
     if (pathname === '/api/market/cached-prices' && req.method === 'GET') {
+      const reqUrl = new URL(rawUrl, 'http://localhost');
+      const fullBars = reqUrl.searchParams.get('bars') === 'all';
       const cache = await readPriceCache();
-      sendJson(res, 200, cache);
+      if (fullBars) {
+        sendJson(res, 200, cache);
+        return true;
+      }
+      const trimmedBars: Record<string, CandleBar[]> = {};
+      for (const [sym, bars] of Object.entries(cache.barsBySymbol)) {
+        trimmedBars[sym] =
+          bars.length > STARTUP_BARS_LIMIT ? bars.slice(-STARTUP_BARS_LIMIT) : bars;
+      }
+      sendJson(res, 200, {
+        updatedAt: cache.updatedAt,
+        barsBySymbol: trimmedBars,
+        quotesBySymbol: cache.quotesBySymbol,
+      });
       return true;
     }
     if (pathname === '/api/market/cached-news' && req.method === 'GET') {

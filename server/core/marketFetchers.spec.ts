@@ -5,10 +5,13 @@ import {
   num,
   parseGoogleNewsRss,
   parseNseDateToIso,
+  sliceJsonArrayTail,
   toIstDate,
   toIstDateTime,
   toYahooSymbol,
 } from './marketFetchers';
+import { DEFAULT_DAILY_RANGE, STARTUP_BARS_LIMIT, TIMEFRAME_SPEC } from './marketTypes';
+import { buildPriceBarStatements } from '../../scripts/seed-d1-sql.mjs';
 
 describe('marketFetchers', () => {
   it('parses NSE dates into ISO format', () => {
@@ -80,5 +83,39 @@ describe('marketFetchers', () => {
     });
     expect(num('1,234.50')).toBe(1234.5);
     expect(num('')).toBeNull();
+  });
+
+  it('configures 5y daily range and startup slice limit', () => {
+    expect(DEFAULT_DAILY_RANGE).toBe('5y');
+    expect(TIMEFRAME_SPEC.D.ranges[0]).toBe('5y');
+    expect(STARTUP_BARS_LIMIT).toBe(260);
+  });
+
+  it('slices trailing items from a JSON array string without parsing', () => {
+    const arr = [{ d: 1 }, { d: 2 }, { d: 3 }, { d: 4 }];
+    const raw = JSON.stringify(arr);
+    expect(JSON.parse(sliceJsonArrayTail(raw, 2))).toEqual([{ d: 3 }, { d: 4 }]);
+    expect(JSON.parse(sliceJsonArrayTail(raw, 10))).toEqual(arr);
+    expect(sliceJsonArrayTail(raw, 0)).toBe('[]');
+    expect(sliceJsonArrayTail('[]', 5)).toBe('[]');
+  });
+
+  it('splits large 5y price_bars SQL statements below D1 limit', () => {
+    const bars = Array.from({ length: 1250 }, (_, i) => ({
+      date: `2022-01-${String((i % 28) + 1).padStart(2, '0')}`,
+      open: 1000 + i * 0.5,
+      high: 1010 + i * 0.5,
+      low: 995 + i * 0.5,
+      close: 1005 + i * 0.5,
+      volume: 100000 + i,
+      oi: 0,
+    }));
+    const stmts = buildPriceBarStatements('RELIANCE', bars, '2026-12-21T00:00:00.000Z', 95_000);
+    expect(stmts.length).toBeGreaterThan(1);
+    for (const stmt of stmts) {
+      expect(Buffer.byteLength(stmt, 'utf8')).toBeLessThanOrEqual(95_000);
+    }
+    expect(stmts[0]).toContain('INSERT OR REPLACE INTO price_bars');
+    expect(stmts[1]).toContain('UPDATE price_bars SET bars_json = bars_json ||');
   });
 });

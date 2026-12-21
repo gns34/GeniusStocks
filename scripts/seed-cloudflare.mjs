@@ -5,6 +5,7 @@ import path from 'node:path';
 const targetBase = (process.argv[2] || process.env.CLOUDFLARE_URL || 'http://127.0.0.1:8787').replace(/\/+$/, '');
 const seedToken = process.env.SEED_TOKEN || '';
 const CHUNK_SIZE = 25;
+const PRICE_CHUNK_SIZE = 5;
 
 async function postSeedChunk(payload) {
   const headers = { 'Content-Type': 'application/json' };
@@ -67,8 +68,8 @@ async function seedPrices() {
   );
   console.log(`[seed] Uploading ${allSymbols.length} price symbols to ${targetBase}...`);
 
-  for (let i = 0; i < allSymbols.length; i += CHUNK_SIZE) {
-    const chunk = allSymbols.slice(i, i + CHUNK_SIZE);
+  for (let i = 0; i < allSymbols.length; i += PRICE_CHUNK_SIZE) {
+    const chunk = allSymbols.slice(i, i + PRICE_CHUNK_SIZE);
     const barsChunk = {};
     const quotesChunk = {};
     for (const sym of chunk) {
@@ -81,7 +82,7 @@ async function seedPrices() {
       barsBySymbol: barsChunk,
       quotesBySymbol: quotesChunk,
     });
-    console.log(`[seed] Prices: ${Math.min(i + CHUNK_SIZE, allSymbols.length)}/${allSymbols.length}`);
+    console.log(`[seed] Prices: ${Math.min(i + PRICE_CHUNK_SIZE, allSymbols.length)}/${allSymbols.length}`);
   }
 }
 

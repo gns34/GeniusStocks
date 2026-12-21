@@ -86,6 +86,8 @@ export const DETAILS_TTL_MS = 10 * 60 * 1000;
 export const MARKET_STATUS_TTL_MS = 45_000;
 export const HOLIDAY_MASTER_TTL_MS = 6 * 60 * 60 * 1000;
 export const NSE_COOKIE_TTL_MS = 12 * 60 * 1000;
+export const DEFAULT_DAILY_RANGE = '5y';
+export const STARTUP_BARS_LIMIT = 260;
 
 export const TIMEFRAME_SPEC: Record<
   TimeframeKey,
@@ -95,7 +97,7 @@ export const TIMEFRAME_SPEC: Record<
   '5m': { interval: '5m', ranges: ['1mo', '5d'], intraday: true, ttlMs: 60_000 },
   '15m': { interval: '15m', ranges: ['60d', '1mo', '5d'], intraday: true, ttlMs: 60_000 },
   '1H': { interval: '1h', ranges: ['6mo', '3mo', '1mo'], intraday: true, ttlMs: 120_000 },
-  D: { interval: '1d', ranges: ['1y', '6mo'], intraday: false, ttlMs: 300_000 },
+  D: { interval: '1d', ranges: ['5y', '2y', '1y', '6mo'], intraday: false, ttlMs: 300_000 },
   W: { interval: '1wk', ranges: ['5y', '2y', '1y'], intraday: false, ttlMs: 600_000 },
 };
 

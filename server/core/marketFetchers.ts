@@ -1,6 +1,7 @@
 import {
   CachedQuote,
   CandleBar,
+  DEFAULT_DAILY_RANGE,
   INDEX_YAHOO_MAP,
   NSE_ALIAS_MAP,
   NSE_COOKIE_TTL_MS,
@@ -137,6 +138,44 @@ export function num(v: unknown): number | null {
   return Number.isFinite(n) ? n : null;
 }
 
+export function sliceJsonArrayTail(jsonArrayStr: string, maxItems: number): string {
+  const trimmed = jsonArrayStr.trim();
+  if (maxItems <= 0) return '[]';
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) return jsonArrayStr;
+
+  let depth = 0;
+  let count = 0;
+  let inString = false;
+
+  for (let i = trimmed.length - 2; i >= 1; i--) {
+    const ch = trimmed[i];
+    if (ch === '"') {
+      let backslashes = 0;
+      for (let j = i - 1; j >= 0 && trimmed[j] === '\\'; j--) {
+        backslashes++;
+      }
+      if (backslashes % 2 === 0) {
+        inString = !inString;
+      }
+      continue;
+    }
+    if (inString) continue;
+
+    if (ch === '}' || ch === ']') {
+      depth++;
+    } else if (ch === '{' || ch === '[') {
+      depth--;
+      if (depth === 0) {
+        count++;
+        if (count === maxItems) {
+          return `[${trimmed.slice(i)}`;
+        }
+      }
+    }
+  }
+  return trimmed;
+}
+
 export async function fetchWithTimeout(
   url: string,
   timeoutMs = 15000,
@@ -241,7 +280,7 @@ export async function fetchText(url: string, timeoutMs = 15000): Promise<string>
 
 export async function fetchYahooChart(
   yahooSym: string,
-  range = '1y',
+  range = DEFAULT_DAILY_RANGE,
   interval = '1d',
   intraday = false
 ): Promise<{ bars: CandleBar[]; meta: any }> {
@@ -295,7 +334,7 @@ export async function fetchYahooChart(
 
 export async function fetchYahooChartForSymbol(
   symbol: string,
-  range = '1y',
+  range = DEFAULT_DAILY_RANGE,
   interval = '1d',
   intraday = false
 ): Promise<{ bars: CandleBar[]; meta: any; yahooSym: string }> {

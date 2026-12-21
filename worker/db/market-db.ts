@@ -1,10 +1,12 @@
-import type {
-  AiPredictionData,
-  CachedQuote,
-  CachedSymbolNews,
-  CandleBar,
-  NewsArticle,
-  TimeframeKey,
+import { sliceJsonArrayTail } from '../../server/core/marketFetchers';
+import {
+  STARTUP_BARS_LIMIT,
+  type AiPredictionData,
+  type CachedQuote,
+  type CachedSymbolNews,
+  type CandleBar,
+  type NewsArticle,
+  type TimeframeKey,
 } from '../../server/core/marketTypes';
 
 export interface StockRecord {
@@ -185,7 +187,10 @@ export async function upsertStocks(
   return stocks.length;
 }
 
-export async function buildCachedPricesResponse(db: D1Database): Promise<Response> {
+export async function buildCachedPricesResponse(
+  db: D1Database,
+  fullBars = false
+): Promise<Response> {
   const [metaRes, quotesRes, barsRes] = await db.batch([
     db.prepare('SELECT value_json FROM meta_kv WHERE key = ?1').bind('prices_updated_at'),
     db.prepare(
@@ -221,8 +226,11 @@ export async function buildCachedPricesResponse(db: D1Database): Promise<Respons
       for (let i = 0; i < barRows.length; i++) {
         const row = barRows[i];
         const prefix = i === 0 ? '' : ',';
+        const barsPayload = fullBars
+          ? row.bars_json
+          : sliceJsonArrayTail(row.bars_json, STARTUP_BARS_LIMIT);
         controller.enqueue(
-          encoder.encode(`${prefix}${JSON.stringify(row.symbol)}:${row.bars_json}`)
+          encoder.encode(`${prefix}${JSON.stringify(row.symbol)}:${barsPayload}`)
         );
       }
       controller.enqueue(encoder.encode('},"quotesBySymbol":{'));

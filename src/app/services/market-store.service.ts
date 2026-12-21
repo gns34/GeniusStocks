@@ -431,7 +431,7 @@ export class MarketStoreService {
       const now = Date.now();
       const toFetch = symbols.filter((sym) => {
         if (custom[sym]) return false;
-        if (activeTf === 'D' && dailyMarket[sym]?.length) return false;
+        if (activeTf === 'D' && (dailyMarket[sym]?.length ?? 0) > 260) return false;
         const key = `${sym}:${activeTf}`;
         const lastAttempt = this.attemptedFetch.get(key);
         return !lastAttempt || now - lastAttempt >= ttlMs;
@@ -540,8 +540,13 @@ export class MarketStoreService {
     }
 
     const merged = this.mergedBarsBySymbol();
-    const daily = merged[symbol] ?? getBarsForSymbol(symbol, 260);
-    const dailySource: ChartDataSource = merged[symbol] ? 'cache' : 'derived';
+    const cachedFullDaily = this.timeframeBars()[`${symbol}:D`]?.bars;
+    const daily =
+      (cachedFullDaily && cachedFullDaily.length > (merged[symbol]?.length ?? 0)
+        ? cachedFullDaily
+        : merged[symbol]) ?? getBarsForSymbol(symbol, 260);
+    const dailySource: ChartDataSource =
+      cachedFullDaily || merged[symbol] ? 'cache' : 'derived';
     if (tf === 'D') return { bars: daily, source: dailySource, isLoading };
     if (tf === 'W') return { bars: aggregateDailyToWeekly(daily), source: dailySource, isLoading };
     return {

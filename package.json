@@ -18,7 +18,8 @@
     "cf:db:migrate:local": "wrangler d1 migrations apply geniusstocks-db --local",
     "cf:db:migrate:remote": "wrangler d1 migrations apply geniusstocks-db --remote",
     "cf:db:seed:local": "tsx scripts/seed-d1-sql.mjs --local",
-    "cf:db:seed:remote": "tsx scripts/seed-d1-sql.mjs --remote"
+    "cf:db:seed:remote": "tsx scripts/seed-d1-sql.mjs --remote",
+    "backfill:5y": "tsx scripts/backfill-5y.mjs"
   },
   "dependencies": {
     "@angular/common": "^22.3.3",

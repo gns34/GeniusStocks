@@ -5,6 +5,7 @@ import {
   CachedQuote,
   CachedSymbolNews,
   CandleBar,
+  DEFAULT_DAILY_RANGE,
   INITIAL_BATCH_STATUS,
   JobTriggerSource,
   NEWS_BATCH_INTERVAL_MS,
@@ -182,7 +183,13 @@ export class MarketCoordinatorDO extends DurableObject<Env> {
         const sym = batch[cursor++];
         let ok = false;
         try {
-          const { bars, meta } = await fetchYahooChartForSymbol(sym, '1y');
+          let fetched: { bars: CandleBar[]; meta: any };
+          try {
+            fetched = await fetchYahooChartForSymbol(sym, DEFAULT_DAILY_RANGE);
+          } catch {
+            fetched = await fetchYahooChartForSymbol(sym, '1y');
+          }
+          const { bars, meta } = fetched;
           if (bars.length > 0) {
             barsBySymbol[sym] = bars;
             const last = bars[bars.length - 1];

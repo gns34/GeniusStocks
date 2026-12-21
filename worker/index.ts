@@ -10,12 +10,14 @@ import type {
 import {
   AI_PREDICTION_HORIZON,
   AI_PREDICTION_TTL_MS,
+  DEFAULT_DAILY_RANGE,
   DEFAULT_GEMINI_MODEL,
   DETAILS_TTL_MS,
   HOLIDAY_MASTER_TTL_MS,
   INITIAL_BATCH_STATUS,
   MARKET_STATUS_TTL_MS,
   NIFTY500_TTL_MS,
+  STARTUP_BARS_LIMIT,
   TIMEFRAME_SPEC,
 } from '../server/core/marketTypes';
 import {
@@ -462,6 +464,29 @@ async function handleChartTimeframe(url: URL, env: Env): Promise<Response> {
   if (!forceRefresh) {
     const cached = await getTimeframeChartCache(env.DB, symbol, tfParam);
     if (cached) return jsonResponse(cached);
+
+    if (tfParam === 'D' || tfParam === 'W') {
+      const cachedSym = await getSymbolBarsAndQuote(env.DB, symbol);
+      const updatedMs = cachedSym.updatedAt ? Date.parse(cachedSym.updatedAt) : NaN;
+      if (
+        cachedSym.bars &&
+        cachedSym.bars.length > STARTUP_BARS_LIMIT &&
+        Number.isFinite(updatedMs) &&
+        Date.now() - updatedMs < spec.ttlMs
+      ) {
+        const bars = tfParam === 'W' ? aggregateDailyToWeekly(cachedSym.bars) : cachedSym.bars;
+        return jsonResponse({
+          symbol,
+          timeframe: tfParam,
+          yahooSymbol: toYahooSymbol(symbol),
+          delayed: true,
+          source: 'cache' as const,
+          fetchedAt: cachedSym.updatedAt ?? new Date().toISOString(),
+          bars,
+          quote: cachedSym.quote ?? null,
+        });
+      }
+    }
   }
 
   const yahooSym = toYahooSymbol(symbol);
@@ -672,7 +697,7 @@ async function handleAiPrediction(url: URL, env: Env): Promise<Response> {
   let yahooMeta: any = null;
   if (dailyBars.length < 30) {
     try {
-      const yahooRes = await fetchYahooChartForSymbol(symbol, '1y', '1d', false);
+      const yahooRes = await fetchYahooChartForSymbol(symbol, DEFAULT_DAILY_RANGE, '1d', false);
       if (yahooRes.bars.length > dailyBars.length) {
         dailyBars = yahooRes.bars;
       }
@@ -816,7 +841,8 @@ export default {
       }
 
       if (url.pathname === '/api/market/cached-prices' && request.method === 'GET') {
-        return await buildCachedPricesResponse(env.DB);
+        const fullBars = url.searchParams.get('bars') === 'all';
+        return await buildCachedPricesResponse(env.DB, fullBars);
       }
       if (url.pathname === '/api/market/cached-news' && request.method === 'GET') {
         const symbol = (url.searchParams.get('symbol') ?? '').trim().toUpperCase();

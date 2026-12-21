@@ -610,7 +610,7 @@ export class AppComponent {
       ...s,
       chartSettings: {
         ...s.chartSettings,
-        maxCandles: Math.max(30, Math.min(260, s.chartSettings.maxCandles + delta)),
+        maxCandles: Math.max(30, Math.min(1300, s.chartSettings.maxCandles + delta)),
       },
     }));
   }

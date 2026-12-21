@@ -20,7 +20,7 @@ import { DEFAULT_CHART_SETTINGS } from '../../constants/chart-defaults';
             <input
               type="range"
               min="30"
-              max="260"
+              max="1300"
               [value]="draft().maxCandles"
               (input)="setMaxCandles($event)"
             />
