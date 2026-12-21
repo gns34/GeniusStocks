@@ -587,35 +587,37 @@ async function callSingleGeminiModel(params: {
   model: string;
   prompt: string;
   timeoutMs: number;
-  fetchFn: typeof fetch;
+  fetchFn?: typeof fetch;
 }): Promise<{ rawText: string }> {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(params.model)}:generateContent`;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+  const doFetch = params.fetchFn;
+  const init: RequestInit = {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': params.apiKey,
+    },
+    body: JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: params.prompt }],
+        },
+      ],
+      generationConfig: {
+        temperature: 0.2,
+        responseMimeType: 'application/json',
+        responseSchema: GEMINI_RESPONSE_SCHEMA,
+      },
+    }),
+    signal: controller.signal,
+  };
 
   let res: Response;
   try {
-    res = await params.fetchFn(url, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': params.apiKey,
-      },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: params.prompt }],
-          },
-        ],
-        generationConfig: {
-          temperature: 0.2,
-          responseMimeType: 'application/json',
-          responseSchema: GEMINI_RESPONSE_SCHEMA,
-        },
-      }),
-      signal: controller.signal,
-    });
+    res = await (doFetch ? doFetch(url, init) : fetch(url, init));
   } catch (err) {
     if (err instanceof Error && err.name === 'AbortError') {
       const timeoutErr = new Error(`Gemini API request timed out (${params.model})`);
@@ -694,7 +696,6 @@ export async function fetchGeminiWeeklyPrediction(params: {
     targetWeekLabel,
   });
 
-  const doFetch = params.fetchFn ?? fetch;
   const primaryTimeoutMs = params.primaryTimeoutMs ?? GEMINI_PRIMARY_TIMEOUT_MS;
   const finalTimeoutMs = params.finalTimeoutMs ?? GEMINI_FINAL_TIMEOUT_MS;
 
@@ -714,7 +715,7 @@ export async function fetchGeminiWeeklyPrediction(params: {
         model: candidateModel,
         prompt,
         timeoutMs: isLast ? finalTimeoutMs : primaryTimeoutMs,
-        fetchFn: doFetch,
+        fetchFn: params.fetchFn,
       });
       selectedModel = candidateModel;
       rawText = res.rawText;

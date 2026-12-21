@@ -331,4 +331,55 @@ describe('aiPrediction', () => {
     expect(res.model).toBe('gemini-3.5-flash-lite');
     expect(res.fallbackUsed).toBe(true);
   });
+
+  it('invokes fetch without binding `this` to internal parameter objects (Workers Illegal invocation guard)', async () => {
+    function strictThisFetch(this: unknown): Promise<Response> {
+      if (this !== undefined && this !== globalThis) {
+        throw new TypeError("Illegal invocation: function called with incorrect 'this' reference.");
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            candidates: [
+              {
+                content: {
+                  parts: [
+                    {
+                      text: JSON.stringify({
+                        outlook: 'BULLISH',
+                        confidence: 70,
+                        conviction: 'MEDIUM',
+                        summary: 'Strict this check passed.',
+                        expectedRangeLow: 1000,
+                        expectedRangeHigh: 1060,
+                        keySupport: 995,
+                        keyResistance: 1070,
+                        invalidationLevel: 985,
+                        bullishDrivers: [],
+                        bearishRisks: [],
+                      }),
+                    },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+    }
+
+    const res = await fetchGeminiWeeklyPrediction({
+      apiKey: 'test-key',
+      context: {
+        symbol: 'RELIANCE',
+        companyName: 'Reliance Industries Limited',
+        isIndex: false,
+        dailyBars: makeDailyBars(60),
+      },
+      fetchFn: strictThisFetch as unknown as typeof fetch,
+    });
+
+    expect(res.outlook).toBe('BULLISH');
+  });
 });
