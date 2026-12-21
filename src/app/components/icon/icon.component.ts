@@ -13,7 +13,8 @@ export type IconName =
   | 'eye'
   | 'eye-off'
   | 'close'
-  | 'notepad';
+  | 'notepad'
+  | 'sparkles';
 
 @Component({
   selector: 'app-icon',
@@ -108,6 +109,13 @@ export type IconName =
           <polyline points="14 2 14 8 20 8" />
           <line x1="8" y1="13" x2="16" y2="13" />
           <line x1="8" y1="17" x2="14" y2="17" />
+        </svg>
+      }
+      @case ('sparkles') {
+        <svg [attr.width]="size()" [attr.height]="size()" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" [class]="iconClass()">
+          <path d="M12 3l1.9 4.6L18.5 9.5l-4.6 1.9L12 16l-1.9-4.6L5.5 9.5l4.6-1.9L12 3z" />
+          <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15z" />
+          <path d="M5 16l.7 1.6L7.3 18.3l-1.6.7L5 20.6l-.7-1.6-1.6-.7 1.6-.7L5 16z" />
         </svg>
       }
     }

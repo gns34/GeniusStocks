@@ -44,6 +44,7 @@ import {
 } from './components/market-watch-filter/market-watch-filter.utils';
 import { ChartCanvasComponent } from './components/chart-canvas/chart-canvas.component';
 import { StockNewsViewComponent } from './components/stock-news-view/stock-news-view.component';
+import { AiPredictionViewComponent } from './components/ai-prediction-view/ai-prediction-view.component';
 import { ChangeSkinModalComponent } from './components/modals/change-skin-modal.component';
 import { ChartSettingsModalComponent } from './components/modals/chart-settings-modal.component';
 import { IndicatorModalComponent } from './components/modals/indicator-modal.component';
@@ -73,6 +74,7 @@ type OpenMenuKind =
     MiniNotepadComponent,
     ChartCanvasComponent,
     StockNewsViewComponent,
+    AiPredictionViewComponent,
     ChangeSkinModalComponent,
     ChartSettingsModalComponent,
     IndicatorModalComponent,
@@ -465,6 +467,11 @@ export class AppComponent {
   toggleNewsView(): void {
     this.openMenu.set(null);
     this.store.mainView.update((v) => (v === 'news' ? 'main' : 'news'));
+  }
+
+  toggleAiView(): void {
+    this.openMenu.set(null);
+    this.store.mainView.update((v) => (v === 'ai' ? 'main' : 'ai'));
   }
 
   openChartSettingsFromMenu(): void {

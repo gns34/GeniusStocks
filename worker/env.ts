@@ -6,4 +6,7 @@ export interface Env {
   MARKET_COORDINATOR: DurableObjectNamespace<MarketCoordinatorDO>;
   SEED_TOKEN?: string;
   NSE_PROXY_URL?: string;
+  Gemini_API?: string;
+  GEMINI_API_KEY?: string;
+  GEMINI_MODEL?: string;
 }

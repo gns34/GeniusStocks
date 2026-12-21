@@ -362,3 +362,65 @@ export interface ImportBarsResponse {
   quote: CachedQuote;
   updatedAt: string;
 }
+
+export type AiPredictionOutlook = 'BULLISH' | 'BEARISH';
+export type AiPredictionConviction = 'HIGH' | 'MEDIUM' | 'LOW';
+export type AiDriverCategory = 'technical' | 'news' | 'fundamental' | 'macro';
+
+export interface AiPredictionDriver {
+  title: string;
+  detail: string;
+  category: AiDriverCategory;
+}
+
+export interface AiPredictionTechnicalSnapshot {
+  lastDate: string;
+  lastClose: number;
+  change1wPct: number | null;
+  change1mPct: number | null;
+  change3mPct: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  sma200: number | null;
+  rsi14: number | null;
+  macdLine: number | null;
+  macdSignal: number | null;
+  macdHistogram: number | null;
+  atr14: number | null;
+  atrPct: number | null;
+  volumeRatio20d: number | null;
+  high20d: number | null;
+  low20d: number | null;
+  high52w: number | null;
+  low52w: number | null;
+}
+
+export interface AiPredictionData {
+  symbol: string;
+  companyName: string;
+  horizon: 'next_week';
+  targetWeekLabel: string;
+  outlook: AiPredictionOutlook;
+  confidence: number;
+  conviction: AiPredictionConviction;
+  summary: string;
+  expectedRangeLow: number | null;
+  expectedRangeHigh: number | null;
+  keySupport: number | null;
+  keyResistance: number | null;
+  invalidationLevel: number | null;
+  bullishDrivers: AiPredictionDriver[];
+  bearishRisks: AiPredictionDriver[];
+  technicalSnapshot: AiPredictionTechnicalSnapshot;
+  dataSources: {
+    dailyBarsCount: number;
+    weeklyBarsCount: number;
+    newsCount: number;
+    announcementsCount: number;
+    hasFundamentals: boolean;
+  };
+  model: string;
+  generatedAt: string;
+  cached: boolean;
+  disclaimer: string;
+}

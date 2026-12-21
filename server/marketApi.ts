@@ -2,10 +2,14 @@ import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import {
+  AI_PREDICTION_HORIZON,
+  AI_PREDICTION_TTL_MS,
+  AiPredictionData,
   BatchJobStatus,
   CachedQuote,
   CachedSymbolNews,
   CandleBar,
+  DEFAULT_GEMINI_MODEL,
   DETAILS_TTL_MS,
   HOLIDAY_MASTER_TTL_MS,
   INITIAL_BATCH_STATUS,
@@ -37,6 +41,10 @@ import {
   createNightlyStatusDefaults,
   formatScheduleLabel,
 } from './core/nightlySchedule';
+import {
+  buildAiPredictionStockContext,
+  fetchGeminiWeeklyPrediction,
+} from './core/aiPrediction';
 import {
   aggregateDailyToWeekly,
   buildNewsQuery,
@@ -73,12 +81,15 @@ const CACHE_FILE = path.join(CACHE_DIR, 'prices-cache.json');
 const NEWS_CACHE_FILE = path.join(CACHE_DIR, 'news-cache.json');
 const STOCKS_CACHE_FILE = path.join(CACHE_DIR, 'stocks-cache.json');
 const NIGHTLY_STATUS_FILE = path.join(CACHE_DIR, 'nightly-status.json');
+const AI_PREDICTIONS_CACHE_FILE = path.join(CACHE_DIR, 'ai-predictions-cache.json');
 
 let nifty500Cache: { fetchedAt: number; payload: any } | null = null;
 let priceCacheMemory: PriceCacheFile | null = null;
 let newsCacheMemory: NewsCacheFile | null = null;
 let stocksCacheMemory: { updatedAt: string | null; stocks: any[] } | null = null;
 let nightlyStatusMemory: NightlyJobStatus | null = null;
+let aiPredictionsCacheMemory: Record<string, { expiresAt: number; data: AiPredictionData }> | null =
+  null;
 let nightlyTimer: ReturnType<typeof setTimeout> | null = null;
 let nightlySchedulerStarted = false;
 let activeNightlyRun = false;
@@ -947,6 +958,131 @@ async function handleIndianMarketStatus(req: IncomingMessage, res: ServerRespons
   });
 }
 
+async function readAiPredictionsCache(): Promise<
+  Record<string, { expiresAt: number; data: AiPredictionData }>
+> {
+  if (aiPredictionsCacheMemory) {
+    return aiPredictionsCacheMemory;
+  }
+  let loaded: Record<string, { expiresAt: number; data: AiPredictionData }> = {};
+  try {
+    const raw = await fs.readFile(AI_PREDICTIONS_CACHE_FILE, 'utf8');
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      loaded = parsed as Record<string, { expiresAt: number; data: AiPredictionData }>;
+    }
+  } catch {
+    loaded = {};
+  }
+  aiPredictionsCacheMemory = loaded;
+  return loaded;
+}
+
+async function handleAiPrediction(req: IncomingMessage, res: ServerResponse): Promise<void> {
+  const reqUrl = new URL(req.url ?? '/', 'http://localhost');
+  const symbol = (reqUrl.searchParams.get('symbol') ?? '').trim().toUpperCase();
+  const companyNameParam = (reqUrl.searchParams.get('name') ?? '').trim();
+  const forceRefresh = reqUrl.searchParams.get('refresh') === '1';
+
+  if (!symbol) {
+    sendJson(res, 400, { error: 'symbol query parameter is required' });
+    return;
+  }
+
+  const cacheKey = `${symbol}:${AI_PREDICTION_HORIZON}`;
+  const cacheMap = await readAiPredictionsCache();
+  const cachedEntry = cacheMap[cacheKey];
+  if (!forceRefresh && cachedEntry && cachedEntry.expiresAt > Date.now()) {
+    sendJson(res, 200, { ...cachedEntry.data, cached: true });
+    return;
+  }
+
+  const apiKey = (process.env.Gemini_API ?? process.env.GEMINI_API_KEY ?? '').trim();
+  if (!apiKey) {
+    sendJson(res, 503, {
+      error: 'Gemini_API environment variable is not configured on the local server.',
+    });
+    return;
+  }
+
+  const isIndex = isIndexSymbol(symbol);
+  const [priceCache, newsCache] = await Promise.all([readPriceCache(), readNewsCache()]);
+  let dailyBars = priceCache.barsBySymbol[symbol] ?? [];
+  let yahooMeta: any = null;
+
+  if (dailyBars.length < 30) {
+    try {
+      const yahooRes = await fetchYahooChartForSymbol(symbol, '1y', '1d', false);
+      if (yahooRes.bars.length > dailyBars.length) {
+        dailyBars = yahooRes.bars;
+      }
+      yahooMeta = yahooRes.meta;
+    } catch {
+      // Keep cached bars if available
+    }
+  }
+
+  if (dailyBars.length === 0) {
+    sendJson(res, 404, {
+      error: `No historical price bars available for ${symbol} to generate AI prediction.`,
+    });
+    return;
+  }
+
+  let detailsPayload: any = null;
+  for (const [key, entry] of detailsCache.entries()) {
+    if (key.startsWith(`${symbol}:`) && Date.now() - entry.fetchedAt < DETAILS_TTL_MS) {
+      detailsPayload = entry.payload;
+      break;
+    }
+  }
+
+  const resolvedCompanyName =
+    detailsPayload?.quote?.companyName ??
+    yahooMeta?.longName ??
+    yahooMeta?.shortName ??
+    (companyNameParam || symbol);
+
+  let newsItems = newsCache.newsBySymbol[symbol]?.items ?? [];
+  if (newsItems.length === 0 && Array.isArray(detailsPayload?.news)) {
+    newsItems = detailsPayload.news;
+  }
+  if (newsItems.length === 0) {
+    try {
+      const { newsQuery } = buildNewsQuery(symbol, resolvedCompanyName);
+      newsItems = await fetchGoogleNews(newsQuery);
+    } catch {
+      newsItems = [];
+    }
+  }
+
+  const context = buildAiPredictionStockContext({
+    symbol,
+    companyName: resolvedCompanyName,
+    isIndex,
+    dailyBars,
+    detailsPayload,
+    fallbackQuote: priceCache.quotesBySymbol[symbol] ?? null,
+    newsItems,
+  });
+
+  const model = process.env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const prediction = await fetchGeminiWeeklyPrediction({
+    apiKey,
+    model,
+    context,
+  });
+
+  cacheMap[cacheKey] = {
+    expiresAt: Date.now() + AI_PREDICTION_TTL_MS,
+    data: prediction,
+  };
+  aiPredictionsCacheMemory = cacheMap;
+  await writeAtomicJson(AI_PREDICTIONS_CACHE_FILE, cacheMap).catch(() => undefined);
+
+  sendJson(res, 200, prediction);
+}
+
 async function readStocksCache(): Promise<{ updatedAt: string | null; stocks: any[] }> {
   if (stocksCacheMemory) {
     return stocksCacheMemory;
@@ -1357,6 +1493,10 @@ export async function handleMarketRequest(
     }
     if (pathname === '/api/market/stock-details' && req.method === 'GET') {
       await handleStockDetails(req, res);
+      return true;
+    }
+    if (pathname === '/api/market/ai-prediction' && req.method === 'GET') {
+      await handleAiPrediction(req, res);
       return true;
     }
     if (pathname === '/api/market/status' && req.method === 'GET') {

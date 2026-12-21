@@ -1,4 +1,5 @@
 import type {
+  AiPredictionData,
   CachedQuote,
   CachedSymbolNews,
   CandleBar,
@@ -679,4 +680,54 @@ export async function filterMissingSymbols(
     priceSymbols: symbols.filter((s) => !existingBars.has(s)),
     newsSymbols: symbols.filter((s) => !existingNews.has(s)),
   };
+}
+
+export async function getAiPredictionCache(
+  db: D1Database,
+  symbol: string,
+  horizon: string
+): Promise<AiPredictionData | null> {
+  const clean = symbol.trim().toUpperCase();
+  const row = await db
+    .prepare(
+      'SELECT prediction_json, expires_at FROM ai_predictions WHERE symbol = ?1 AND horizon = ?2'
+    )
+    .bind(clean, horizon)
+    .first<{ prediction_json: string; expires_at: number }>();
+
+  if (!row || row.expires_at <= Date.now()) {
+    return null;
+  }
+
+  try {
+    const parsed = JSON.parse(row.prediction_json) as AiPredictionData;
+    return { ...parsed, cached: true };
+  } catch {
+    return null;
+  }
+}
+
+export async function saveAiPredictionCache(
+  db: D1Database,
+  symbol: string,
+  horizon: string,
+  model: string,
+  payload: AiPredictionData,
+  ttlMs: number
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT OR REPLACE INTO ai_predictions
+        (symbol, horizon, model, prediction_json, generated_at, expires_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6)`
+    )
+    .bind(
+      symbol.trim().toUpperCase(),
+      horizon,
+      model,
+      JSON.stringify(payload),
+      payload.generatedAt,
+      Date.now() + ttlMs
+    )
+    .run();
 }

@@ -8,6 +8,9 @@ import type {
   TimeframeKey,
 } from '../server/core/marketTypes';
 import {
+  AI_PREDICTION_HORIZON,
+  AI_PREDICTION_TTL_MS,
+  DEFAULT_GEMINI_MODEL,
   DETAILS_TTL_MS,
   HOLIDAY_MASTER_TTL_MS,
   INITIAL_BATCH_STATUS,
@@ -15,6 +18,10 @@ import {
   NIFTY500_TTL_MS,
   TIMEFRAME_SPEC,
 } from '../server/core/marketTypes';
+import {
+  buildAiPredictionStockContext,
+  fetchGeminiWeeklyPrediction,
+} from '../server/core/aiPrediction';
 import {
   computeNextNightlyRun,
   createNightlyStatusDefaults,
@@ -44,6 +51,7 @@ import {
   buildCachedNewsResponse,
   buildCachedPricesResponse,
   deleteEphemeral,
+  getAiPredictionCache,
   getAllQuotes,
   getAllStocks,
   getCachedNewsForSymbol,
@@ -57,6 +65,7 @@ import {
   jsonResponse,
   mergeNewsEntries,
   mergePriceEntries,
+  saveAiPredictionCache,
   saveStockDetailsCache,
   saveTimeframeChartCache,
   setEphemeral,
@@ -613,6 +622,116 @@ async function handleIndianMarketStatus(url: URL, env: Env): Promise<Response> {
   });
 }
 
+async function handleAiPrediction(url: URL, env: Env): Promise<Response> {
+  const symbol = (url.searchParams.get('symbol') ?? '').trim().toUpperCase();
+  const companyNameParam = (url.searchParams.get('name') ?? '').trim();
+  const forceRefresh = url.searchParams.get('refresh') === '1';
+
+  if (!symbol) {
+    return jsonResponse({ error: 'symbol query parameter is required' }, 400);
+  }
+
+  if (!forceRefresh) {
+    const cached = await getAiPredictionCache(env.DB, symbol, AI_PREDICTION_HORIZON);
+    if (cached) {
+      return jsonResponse(cached);
+    }
+  }
+
+  const apiKey = (env.Gemini_API ?? env.GEMINI_API_KEY ?? '').trim();
+  if (!apiKey) {
+    return jsonResponse(
+      { error: 'Gemini_API environment variable is not configured in Cloudflare.' },
+      503
+    );
+  }
+
+  const isIndex = isIndexSymbol(symbol);
+  const [cachedSym, cachedDetails, cachedNews] = await Promise.all([
+    getSymbolBarsAndQuote(env.DB, symbol),
+    getStockDetailsCache(env.DB, symbol, companyNameParam) as Promise<any>,
+    getCachedNewsForSymbol(env.DB, symbol),
+  ]);
+
+  let dailyBars = cachedSym.bars ?? [];
+  let yahooMeta: any = null;
+  if (dailyBars.length < 30) {
+    try {
+      const yahooRes = await fetchYahooChartForSymbol(symbol, '1y', '1d', false);
+      if (yahooRes.bars.length > dailyBars.length) {
+        dailyBars = yahooRes.bars;
+      }
+      yahooMeta = yahooRes.meta;
+    } catch {
+      // Keep whatever cached bars are available
+    }
+  }
+
+  if (dailyBars.length === 0) {
+    return jsonResponse(
+      { error: `No historical price bars available for ${symbol} to generate AI prediction.` },
+      404
+    );
+  }
+
+  const resolvedCompanyName =
+    cachedDetails?.quote?.companyName ??
+    yahooMeta?.longName ??
+    yahooMeta?.shortName ??
+    (companyNameParam || symbol);
+
+  let newsItems = cachedNews.items ?? [];
+  if (newsItems.length === 0 && Array.isArray(cachedDetails?.news)) {
+    newsItems = cachedDetails.news;
+  }
+  if (newsItems.length === 0) {
+    try {
+      const { newsQuery } = buildNewsQuery(symbol, resolvedCompanyName);
+      newsItems = await fetchGoogleNews(newsQuery);
+    } catch {
+      newsItems = [];
+    }
+  }
+
+  const context = buildAiPredictionStockContext({
+    symbol,
+    companyName: resolvedCompanyName,
+    isIndex,
+    dailyBars,
+    detailsPayload: cachedDetails,
+    fallbackQuote: cachedSym.quote,
+    newsItems,
+  });
+
+  const model = env.GEMINI_MODEL?.trim() || DEFAULT_GEMINI_MODEL;
+  const prediction = await fetchGeminiWeeklyPrediction({
+    apiKey,
+    model,
+    context,
+  });
+
+  await saveAiPredictionCache(
+    env.DB,
+    symbol,
+    AI_PREDICTION_HORIZON,
+    prediction.model,
+    prediction,
+    AI_PREDICTION_TTL_MS
+  );
+
+  console.log(
+    JSON.stringify({
+      message: 'ai_prediction_generated',
+      symbol,
+      model: prediction.model,
+      outlook: prediction.outlook,
+      confidence: prediction.confidence,
+    })
+  );
+
+  return jsonResponse(prediction);
+}
+
 async function handleAdminSeed(request: Request, env: Env): Promise<Response> {
   if (!isSeedAuthorized(request, env)) {
     return jsonResponse({ error: 'Unauthorized' }, 401);
@@ -717,6 +836,9 @@ export default {
       }
       if (url.pathname === '/api/market/stock-details' && request.method === 'GET') {
         return await handleStockDetails(url, env);
+      }
+      if (url.pathname === '/api/market/ai-prediction' && request.method === 'GET') {
+        return await handleAiPrediction(url, env);
       }
       if (url.pathname === '/api/market/status' && request.method === 'GET') {
         return await handleIndianMarketStatus(url, env);

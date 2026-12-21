@@ -104,7 +104,7 @@ export class MarketStoreService {
   readonly sheets = signal<ChartSheet[]>(this.initialSheets);
   readonly activeSheetId = signal<string>(this.initialSheets[0].id);
 
-  readonly mainView = signal<'main' | 'multi' | 'news'>('main');
+  readonly mainView = signal<'main' | 'multi' | 'news' | 'ai'>('main');
   readonly quadSymbols = signal<string[]>(['RELIANCE', 'TCS', 'HDFCBANK', 'NIFTY50']);
   readonly watchlist = signal<string>(WATCHLIST_GROUPS[0]);
 

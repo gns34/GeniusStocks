@@ -171,6 +171,15 @@
       News
     </button>
 
+    <button
+      class="ks-menu-item"
+      [class.active]="store.mainView() === 'ai'"
+      title="View Gemini AI next-week Bullish/Bearish prediction for the selected symbol"
+      (click)="toggleAiView()"
+    >
+      AI Prediction
+    </button>
+
     <div class="ks-menu-group" (click)="$event.stopPropagation()">
       <button
         class="ks-menu-item"
@@ -308,6 +317,14 @@
       (click)="toggleNewsView()"
     >
       News ({{ activeSheet().symbol }})
+    </button>
+    <button
+      class="ks-btn"
+      [class.active]="store.mainView() === 'ai'"
+      title="View Gemini AI next-week Bullish/Bearish prediction"
+      (click)="toggleAiView()"
+    >
+      <app-icon name="sparkles" [size]="14" /> AI Prediction ({{ activeSheet().symbol }})
     </button>
     <button class="ks-btn" (click)="showAnalytics.set(true)">
       Gann Pivots
@@ -449,6 +466,13 @@
         >
           News
         </button>
+        <button
+          class="ks-view-tab"
+          [class.active]="store.mainView() === 'ai'"
+          (click)="store.mainView.set('ai')"
+        >
+          AI Prediction
+        </button>
       </div>
 
       @if (store.mainView() === 'main') {
@@ -506,12 +530,18 @@
             </div>
           }
         </div>
-      } @else {
+      } @else if (store.mainView() === 'news') {
         <app-stock-news-view
           [symbol]="activeSheet().symbol"
           [symbolMeta]="store.activeSymbolMeta()"
           [skin]="skin()"
           [cacheVersion]="store.newsCacheVersion()"
+        />
+      } @else {
+        <app-ai-prediction-view
+          [symbol]="activeSheet().symbol"
+          [symbolMeta]="store.activeSymbolMeta()"
+          [skin]="skin()"
         />
       }
     </main>
@@ -526,7 +556,7 @@
 
     <!-- Right Vertical Rail -->
     <aside class="ks-draw-rail" [style.background]="skin().toolbarColor">
-      @if (store.mainView() !== 'news') {
+      @if (store.mainView() !== 'news' && store.mainView() !== 'ai') {
         @for (t of rightDrawTools; track t.id) {
           <button
             class="ks-rail-btn"
@@ -539,7 +569,7 @@
         }
       }
       <div class="ks-spacer"></div>
-      @if (store.mainView() !== 'news') {
+      @if (store.mainView() !== 'news' && store.mainView() !== 'ai') {
         <button class="ks-rail-btn" title="Zoom In" (click)="zoomCandles(-20)">+</button>
         <button class="ks-rail-btn" title="Zoom Out" (click)="zoomCandles(20)">−</button>
         <button

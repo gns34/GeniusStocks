@@ -1,5 +1,6 @@
 import { Injectable } from '@angular/core';
 import {
+  AiPredictionData,
   CachedMarketNews,
   CachedMarketPrices,
   ChartSettings,
@@ -211,6 +212,25 @@ export class MarketApiService {
     });
     if (!res.ok) {
       throw new Error(`Failed to fetch market status (HTTP ${res.status})`);
+    }
+    return res.json();
+  }
+
+  async fetchAiPrediction(
+    symbol: string,
+    options?: { name?: string; refresh?: boolean; signal?: AbortSignal }
+  ): Promise<AiPredictionData> {
+    const params = new URLSearchParams({ symbol });
+    if (options?.name) params.set('name', options.name);
+    if (options?.refresh) params.set('refresh', '1');
+    const res = await fetch(`/api/market/ai-prediction?${params.toString()}`, {
+      signal: options?.signal,
+    });
+    if (!res.ok) {
+      const errBody = await res.json().catch(() => null);
+      throw new Error(
+        errBody?.error || `Failed to generate AI prediction (HTTP ${res.status})`
+      );
     }
     return res.json();
   }
