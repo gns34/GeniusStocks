@@ -9,6 +9,7 @@ import {
   signal,
   viewChild,
 } from '@angular/core';
+import { Title } from '@angular/platform-browser';
 import {
   CandleBar,
   ChartSettings,
@@ -90,6 +91,7 @@ type OpenMenuKind =
 export class AppComponent {
   readonly store = inject(MarketStoreService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly titleService = inject(Title);
 
   readonly watchlistGroups = WATCHLIST_GROUPS;
   readonly baseSymbols = SYMBOLS;
@@ -315,6 +317,29 @@ export class AppComponent {
   });
 
   constructor() {
+    effect(() => {
+      const view = this.store.mainView();
+      const sym = this.activeSheet().symbol;
+      const quote = this.store.symbolQuotes().get(sym);
+      const tf = this.activeTimeframe();
+      let nextTitle = 'GeniusStocks — Live Market Charts';
+
+      if (view === 'multi') {
+        nextTitle = 'Multi-Chart (4) · GeniusStocks';
+      } else if (view === 'news') {
+        nextTitle = `${sym} News · GeniusStocks`;
+      } else if (view === 'ai') {
+        nextTitle = `${sym} AI Forecast · GeniusStocks`;
+      } else if (quote) {
+        const trend = quote.isUp ? '▲' : '▼';
+        nextTitle = `${sym} (${tf}) ${quote.priceText} ${trend} ${quote.chgText} · GeniusStocks`;
+      } else {
+        nextTitle = `${sym} (${tf}) · GeniusStocks`;
+      }
+
+      this.titleService.setTitle(nextTitle);
+    });
+
     effect(() => {
       if (!this.showWatchlistPanel()) return;
       const sym = this.activeSheet().symbol;
