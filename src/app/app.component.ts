@@ -35,6 +35,7 @@ import { MarketStoreService } from './services/market-store.service';
 import { IconComponent } from './components/icon/icon.component';
 import { MarketClockComponent } from './components/market-clock/market-clock.component';
 import { MarketWatchFilterComponent } from './components/market-watch-filter/market-watch-filter.component';
+import { MiniNotepadComponent } from './components/mini-notepad/mini-notepad.component';
 import {
   PriceRangeFilter,
   PriceSortOrder,
@@ -69,6 +70,7 @@ type OpenMenuKind =
     IconComponent,
     MarketClockComponent,
     MarketWatchFilterComponent,
+    MiniNotepadComponent,
     ChartCanvasComponent,
     StockNewsViewComponent,
     ChangeSkinModalComponent,
@@ -100,6 +102,7 @@ export class AppComponent {
 
   readonly search = signal<string>('');
   readonly showWatchlistPanel = signal<boolean>(true);
+  readonly showNotepad = signal<boolean>(false);
   readonly showPriceFilter = signal<boolean>(false);
   readonly priceRange = signal<PriceRangeFilter>({ min: '', max: '' });
   readonly priceSortOrder = signal<PriceSortOrder>('none');
@@ -491,6 +494,10 @@ export class AppComponent {
 
   toggleWatchlistPanel(): void {
     this.showWatchlistPanel.update((v) => !v);
+  }
+
+  toggleNotepad(): void {
+    this.showNotepad.update((v) => !v);
   }
 
   togglePriceFilter(): void {

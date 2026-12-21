@@ -513,9 +513,17 @@
       }
     </main>
 
+    <!-- Right Mini Notepad Panel -->
+    @if (showNotepad()) {
+      <app-mini-notepad
+        [symbol]="activeSheet().symbol"
+        (closePanel)="showNotepad.set(false)"
+      />
+    }
+
     <!-- Right Vertical Rail -->
-    @if (store.mainView() !== 'news') {
-      <aside class="ks-draw-rail" [style.background]="skin().toolbarColor">
+    <aside class="ks-draw-rail" [style.background]="skin().toolbarColor">
+      @if (store.mainView() !== 'news') {
         @for (t of rightDrawTools; track t.id) {
           <button
             class="ks-rail-btn"
@@ -526,7 +534,9 @@
             {{ t.short }}
           </button>
         }
-        <div class="ks-spacer"></div>
+      }
+      <div class="ks-spacer"></div>
+      @if (store.mainView() !== 'news') {
         <button class="ks-rail-btn" title="Zoom In" (click)="zoomCandles(-20)">+</button>
         <button class="ks-rail-btn" title="Zoom Out" (click)="zoomCandles(20)">−</button>
         <button
@@ -536,8 +546,20 @@
         >
           <app-icon name="trash" [size]="14" />
         </button>
-      </aside>
-    }
+        <div class="ks-rail-sep"></div>
+      }
+      <button
+        type="button"
+        class="ks-rail-btn"
+        [class.active]="showNotepad()"
+        title="Mini Notepad"
+        aria-label="Toggle Mini Notepad"
+        [attr.aria-pressed]="showNotepad()"
+        (click)="toggleNotepad()"
+      >
+        <app-icon name="notepad" [size]="14" />
+      </button>
+    </aside>
   </div>
 
   <!-- 4. Bottom Sheet Tabs Bar -->
